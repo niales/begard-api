@@ -35,3 +35,14 @@
 4. **API Documentation**
 
    Visit `http://127.0.0.1:8000/docs` for interactive Swagger UI documentation.
+
+5. **Set the DATABASE_URL environment variable automatically**
+
+   To ensure the `DATABASE_URL` environment variable is set every time you activate your Python virtual environment, add the following line to the end of your `venv/bin/activate` file:
+
+   ```bash
+   export DATABASE_URL="your_database_url_here"
+   ```
+   Replace `your_database_url_here` with your actual database URL.
+
+   Now, whenever you run `source venv/bin/activate`, the `DATABASE_URL` variable will be set for your shell session.
