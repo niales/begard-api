@@ -15,6 +15,29 @@
    ```
    The API will be available at `http://127.0.0.1:8000` by default.
 
+## Docker
+
+You can also build and run the API using Docker:
+
+1. **Build the Docker image**
+
+   ```bash
+   docker build -t begard-api .
+   ```
+
+2. **Run the Docker container**
+
+   ```bash
+   docker run -e DATABASE_URL="your_database_url_here" -p 8000:8000 begard-api
+   ```
+   Replace `your_database_url_here` with your actual database URL.
+
+   The API will be available at `http://localhost:8000`.
+
+3. **API Documentation**
+
+   Visit `http://localhost:8000/docs` for interactive Swagger UI documentation.
+
 3. **Endpoints**
 
    - **GET /health**
@@ -32,11 +55,7 @@
        }
        ```
 
-4. **API Documentation**
-
-   Visit `http://127.0.0.1:8000/docs` for interactive Swagger UI documentation.
-
-5. **Set the DATABASE_URL environment variable automatically**
+4. **Set the DATABASE_URL environment variable automatically**
 
    To ensure the `DATABASE_URL` environment variable is set every time you activate your Python virtual environment, add the following line to the end of your `venv/bin/activate` file:
 
