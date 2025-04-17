@@ -1,0 +1,78 @@
+from typing import Optional, List, Any
+from pydantic import BaseModel
+
+class Product(BaseModel):
+    id: int
+    name: str
+    variants: int
+    price: float
+    thumbnail_url: str
+    is_ignored: bool
+    external_id: str
+
+class ProductsResponse(BaseModel):
+    products: List[Product]
+
+class SyncProduct(BaseModel):
+    id: Optional[int]
+    external_id: Optional[str]
+    name: Optional[str]
+    variants: Optional[int]
+    synced: Optional[int]
+    thumbnail_url: Optional[str]
+    is_ignored: Optional[bool]
+
+class ProductInfo(BaseModel):
+    variant_id: Optional[int]
+    product_id: Optional[int]
+    image: Optional[str]
+    name: Optional[str]
+
+class FileInfo(BaseModel):
+    type: Optional[str] = None
+    id: Optional[int] = None
+    url: Optional[str] = None
+    options: Optional[Any] = None  # Accepts list, dict, or missing
+    hash: Optional[str] = None
+    filename: Optional[str] = None
+    mime_type: Optional[str] = None
+    size: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    dpi: Optional[int] = None
+    status: Optional[str] = None
+    created: Optional[int] = None
+    thumbnail_url: Optional[str] = None
+    preview_url: Optional[str] = None
+    visible: Optional[bool] = None
+    is_temporary: Optional[bool] = None
+    stitch_count_tier: Optional[str] = None
+
+class OptionInfo(BaseModel):
+    id: Optional[str] = None
+    value: Optional[Any] = None  # Accepts string, list, bool, etc.
+
+class SyncVariant(BaseModel):
+    id: Optional[int]
+    external_id: Optional[str]
+    sync_product_id: Optional[int]
+    name: Optional[str]
+    synced: Optional[bool]
+    variant_id: Optional[int]
+    retail_price: Optional[str]
+    currency: Optional[str]
+    is_ignored: Optional[bool]
+    sku: Optional[str]
+    product: Optional[ProductInfo]
+    files: Optional[List[FileInfo]]
+    options: Optional[List[OptionInfo]]
+    main_category_id: Optional[int]
+    warehouse_product_id: Optional[int]
+    warehouse_product_variant_id: Optional[int]
+    size: Optional[str]
+    color: Optional[str]
+    availability_status: Optional[str]
+
+class ProductDetailResponse(BaseModel):
+    sync_product: Optional[SyncProduct]
+    sync_variants: Optional[List[SyncVariant]] 
