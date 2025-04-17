@@ -6,8 +6,18 @@ from fastapi.responses import JSONResponse
 from datetime import datetime, timedelta, timezone
 from db import Base, PrintfulStore, get_db
 from models import Product, ProductsResponse, SyncProduct, ProductInfo, FileInfo, OptionInfo, SyncVariant, ProductDetailResponse
+from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI()
+
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # In-memory cache for PrintfulStore data
 _printful_store_cache = {

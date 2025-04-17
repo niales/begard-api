@@ -78,3 +78,5 @@ Thumbs.db
 
 # Database
 *.sqlite3 
+
+__pycache__/
