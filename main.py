@@ -3,7 +3,7 @@ from typing import List, Optional, Any
 import os
 import requests
 from fastapi.responses import JSONResponse
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from db import Base, PrintfulStore, get_db
 from models import Product, ProductsResponse, SyncProduct, ProductInfo, FileInfo, OptionInfo, SyncVariant, ProductDetailResponse
 
@@ -33,7 +33,7 @@ def health():
 
 @app.get("/products", response_model=ProductsResponse)
 def get_products(db=Depends(get_db)) -> ProductsResponse:
-    now = datetime.now(datetime.UTC)
+    now = datetime.now(timezone.utc)
     # Check products list cache
     if (
         _products_list_cache['data'] is not None and
@@ -81,7 +81,7 @@ def get_products(db=Depends(get_db)) -> ProductsResponse:
 
 @app.get("/products/{product_id}", response_model=ProductDetailResponse)
 def get_product(product_id: int, db=Depends(get_db)) -> ProductDetailResponse:
-    now = datetime.now(datetime.UTC)
+    now = datetime.now(timezone.utc)
     # Check product detail cache
     cache_entry = _product_detail_cache.get(product_id)
     if cache_entry:
