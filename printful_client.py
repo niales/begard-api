@@ -1,0 +1,81 @@
+import requests
+from typing import List, Dict, Optional
+from datetime import datetime, timedelta, timezone
+from sqlalchemy.orm import Session
+from db import PrintfulStore
+from models import Product, ProductDetailResponse
+
+# In-memory cache for PrintfulStore data
+_printful_store_cache = {
+    'data': None,
+    'timestamp': None
+}
+STORE_CACHE_DURATION = timedelta(hours=24)
+
+def get_printful_store(db: Session) -> PrintfulStore:
+    """Get Printful store from cache or database"""
+    now = datetime.now(timezone.utc)
+    # Check store cache
+    if (
+        _printful_store_cache['data'] is not None and
+        _printful_store_cache['timestamp'] is not None and
+        now - _printful_store_cache['timestamp'] < STORE_CACHE_DURATION
+    ):
+        return _printful_store_cache['data']
+    
+    store = db.query(PrintfulStore).first()
+    if not store:
+        raise ValueError("Printful store not found in database")
+    
+    _printful_store_cache['data'] = store
+    _printful_store_cache['timestamp'] = now
+    return store
+
+def fetch_printful_products(store: PrintfulStore) -> List[Dict]:
+    """Fetch products from Printful API"""
+    api_key = store.token
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "X-PF-Store-Id": store.store_id
+    }
+    response = requests.get("https://api.printful.com/store/products", headers=headers)
+    if response.status_code != 200:
+        raise ValueError(f"Failed to fetch products from Printful: {response.text}")
+    
+    data = response.json()
+    return data.get("result", [])
+
+def fetch_printful_product_detail(product_id: int, store: PrintfulStore) -> Dict:
+    """Fetch product detail from Printful API"""
+    api_key = store.token
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "X-PF-Store-Id": store.store_id
+    }
+    response = requests.get(f"https://api.printful.com/store/products/{product_id}", headers=headers)
+    if response.status_code != 200:
+        raise ValueError(f"Failed to fetch product detail from Printful: {response.text}")
+    
+    data = response.json()
+    return data.get("result", {})
+
+def convert_printful_products_to_models(printful_data: List[Dict]) -> List[Product]:
+    """Convert Printful product data to Product models"""
+    products = []
+    for item in printful_data:
+        product = Product(
+            id=item.get("id", 0),
+            external_id=item.get("external_id", 0),
+            variants=item.get("variants", []),
+            thumbnail_url=item.get("thumbnail_url", ""),
+            is_ignored=item.get("is_ignored", False),
+            name=item.get("name", "Unknown Product"),
+            price=0.0  # Printful's product list does not include price, would need another call for variant info
+        )
+        products.append(product)
+    
+    return products
+
+def convert_printful_product_detail_to_model(printful_data: Dict) -> ProductDetailResponse:
+    """Convert Printful product detail data to ProductDetailResponse model"""
+    return ProductDetailResponse(**printful_data) 

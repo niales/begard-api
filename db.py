@@ -22,6 +22,15 @@ class PrintfulStore(Base):
     store_id = Column(String(64), nullable=False)
     token_generation_date = Column(DateTime, nullable=False, default=datetime.utcnow)
 
+class EnrichedProduct(Base):
+    __tablename__ = 'enriched_products'
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(String(64), unique=True, index=True, nullable=False)  # External product ID
+    source = Column(String(32), nullable=False, default='printful')  # Source of the product
+    audience = Column(String(64), nullable=True)  # e.g., 'men', 'women', 'kids', 'unisex'
+    category = Column(String(64), nullable=True)  # e.g., 't-shirts', 'hoodies', 'accessories'
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
 def get_db():
     db = SessionLocal()
     try:

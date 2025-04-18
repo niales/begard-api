@@ -1,5 +1,5 @@
 from typing import Optional, List, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class Product(BaseModel):
     id: int
@@ -9,6 +9,9 @@ class Product(BaseModel):
     thumbnail_url: str
     is_ignored: bool
     external_id: str
+    source: str = Field(default="printful")
+    audience: Optional[str] = None
+    category: Optional[str] = None
 
 class ProductsResponse(BaseModel):
     products: List[Product]
@@ -21,6 +24,7 @@ class SyncProduct(BaseModel):
     synced: Optional[int]
     thumbnail_url: Optional[str]
     is_ignored: Optional[bool]
+    source: Optional[str] = Field(default="printful")
 
 class ProductInfo(BaseModel):
     variant_id: Optional[int]
@@ -75,4 +79,7 @@ class SyncVariant(BaseModel):
 
 class ProductDetailResponse(BaseModel):
     sync_product: Optional[SyncProduct]
-    sync_variants: Optional[List[SyncVariant]] 
+    sync_variants: Optional[List[SyncVariant]]
+    source: str = Field(default="printful")
+    audience: Optional[str] = None
+    category: Optional[str] = None 
