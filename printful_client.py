@@ -78,4 +78,33 @@ def convert_printful_products_to_models(printful_data: List[Dict]) -> List[Produ
 
 def convert_printful_product_detail_to_model(printful_data: Dict) -> ProductDetailResponse:
     """Convert Printful product detail data to ProductDetailResponse model"""
+    # Smartly split sync_variant name into segments and assign to new fields
+    KNOWN_SIZES = {"XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "6XL"}
+    sync_variants = printful_data.get("sync_variants")
+    if sync_variants:
+        for variant in sync_variants:
+            name = variant.get("name")
+            if name:
+                segments = [seg.strip() for seg in name.split("/")]
+                if len(segments) == 3:
+                    variant["design_name"] = segments[0]
+                    variant["color_name"] = segments[1]
+                    variant["size_name"] = segments[2]
+                elif len(segments) == 2:
+                    if segments[1] in KNOWN_SIZES:
+                        variant["design_name"] = segments[0]
+                        variant["color_name"] = None
+                        variant["size_name"] = segments[1]
+                    else:
+                        variant["design_name"] = segments[0]
+                        variant["color_name"] = segments[1]
+                        variant["size_name"] = None
+                elif len(segments) == 1:
+                    variant["design_name"] = segments[0]
+                    variant["color_name"] = None
+                    variant["size_name"] = None
+                else:
+                    variant["design_name"] = None
+                    variant["color_name"] = None
+                    variant["size_name"] = None
     return ProductDetailResponse(**printful_data) 

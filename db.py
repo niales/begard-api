@@ -1,5 +1,5 @@
 import os
-from sqlalchemy import create_engine, Column, Integer, String, DateTime
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, Boolean
 from sqlalchemy.orm import sessionmaker, declarative_base, Session
 from datetime import datetime
 
@@ -29,6 +29,7 @@ class EnrichedProduct(Base):
     source = Column(String(32), nullable=False, default='printful')  # Source of the product
     audience = Column(String(64), nullable=True)  # e.g., 'men', 'women', 'kids', 'unisex'
     category = Column(String(64), nullable=True)  # e.g., 't-shirts', 'hoodies', 'accessories'
+    featured = Column(Boolean, nullable=False, default=False)  # Flag for featured products
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 def get_db():

@@ -12,6 +12,7 @@ class Product(BaseModel):
     source: str = Field(default="printful")
     audience: Optional[str] = None
     category: Optional[str] = None
+    featured: Optional[bool] = None
 
 class ProductsResponse(BaseModel):
     products: List[Product]
@@ -61,6 +62,9 @@ class SyncVariant(BaseModel):
     external_id: Optional[str]
     sync_product_id: Optional[int]
     name: Optional[str]
+    design_name: Optional[str] = None
+    color_name: Optional[str] = None
+    size_name: Optional[str] = None
     synced: Optional[bool]
     variant_id: Optional[int]
     retail_price: Optional[str]
@@ -82,4 +86,5 @@ class ProductDetailResponse(BaseModel):
     sync_variants: Optional[List[SyncVariant]]
     source: str = Field(default="printful")
     audience: Optional[str] = None
-    category: Optional[str] = None 
+    category: Optional[str] = None
+    featured: Optional[bool] = None 

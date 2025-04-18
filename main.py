@@ -68,6 +68,7 @@ def enrich_products_from_db(products: List[Product], db: Session) -> List[Produc
         if enriched_product:
             product.audience = enriched_product.audience
             product.category = enriched_product.category
+            product.featured = enriched_product.featured
     
     return products
 
@@ -83,6 +84,7 @@ def enrich_product_detail_from_db(product_detail: ProductDetailResponse, db: Ses
         if enriched_product:
             product_detail.audience = enriched_product.audience
             product_detail.category = enriched_product.category
+            product_detail.featured = enriched_product.featured
     
     return product_detail
 
@@ -96,6 +98,7 @@ class ProductEnrichment(BaseModel):
     source: ProductSource  # required and validated
     audience: Optional[str] = None
     category: Optional[str] = None
+    featured: Optional[bool] = None
 
 @app.put("/admin/enrich-product", response_model=dict)
 def enrich_product(
@@ -116,6 +119,8 @@ def enrich_product(
             existing.audience = enrichment.audience
         if enrichment.category is not None:
             existing.category = enrichment.category
+        if enrichment.featured is not None:
+            existing.featured = enrichment.featured
         db.commit()
         
         # Clear cache to ensure updated data is returned on next request
@@ -134,7 +139,8 @@ def enrich_product(
         product_id=enrichment.product_id,
         source=enrichment.source.value,
         audience=enrichment.audience,
-        category=enrichment.category
+        category=enrichment.category,
+        featured=enrichment.featured if enrichment.featured is not None else False
     )
     db.add(new_enrichment)
     db.commit()
