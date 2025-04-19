@@ -1,7 +1,10 @@
 import requests
-from typing import List, Dict, Optional
+import httpx
+from typing import List, Dict, Optional, Any
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
 from db import PrintfulStore
 from models import Product, ProductDetailResponse
 
@@ -13,7 +16,7 @@ _printful_store_cache = {
 STORE_CACHE_DURATION = timedelta(hours=24)
 
 def get_printful_store(db: Session) -> PrintfulStore:
-    """Get Printful store from cache or database"""
+    """Get Printful store from cache or database (SYNC version)"""
     now = datetime.now(timezone.utc)
     # Check store cache
     if (
@@ -31,8 +34,30 @@ def get_printful_store(db: Session) -> PrintfulStore:
     _printful_store_cache['timestamp'] = now
     return store
 
+async def get_printful_store_async(db: AsyncSession) -> PrintfulStore:
+    """Get Printful store from cache or database (ASYNC version)"""
+    now = datetime.now(timezone.utc)
+    # Check store cache
+    if (
+        _printful_store_cache['data'] is not None and
+        _printful_store_cache['timestamp'] is not None and
+        now - _printful_store_cache['timestamp'] < STORE_CACHE_DURATION
+    ):
+        return _printful_store_cache['data']
+    
+    stmt = select(PrintfulStore)
+    result = await db.execute(stmt)
+    store = result.scalars().first()
+    
+    if not store:
+        raise ValueError("Printful store not found in database")
+    
+    _printful_store_cache['data'] = store
+    _printful_store_cache['timestamp'] = now
+    return store
+
 def fetch_printful_products(store: PrintfulStore) -> List[Dict]:
-    """Fetch products from Printful API"""
+    """Fetch products from Printful API (SYNC version)"""
     api_key = store.token
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -45,8 +70,24 @@ def fetch_printful_products(store: PrintfulStore) -> List[Dict]:
     data = response.json()
     return data.get("result", [])
 
+async def fetch_printful_products_async(store: PrintfulStore) -> List[Dict]:
+    """Fetch products from Printful API (ASYNC version)"""
+    api_key = store.token
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "X-PF-Store-Id": store.store_id
+    }
+    
+    async with httpx.AsyncClient() as client:
+        response = await client.get("https://api.printful.com/store/products", headers=headers)
+        if response.status_code != 200:
+            raise ValueError(f"Failed to fetch products from Printful: {response.text}")
+        
+        data = response.json()
+        return data.get("result", [])
+
 def fetch_printful_product_detail(product_id: int, store: PrintfulStore) -> Dict:
-    """Fetch product detail from Printful API"""
+    """Fetch product detail from Printful API (SYNC version)"""
     api_key = store.token
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -58,6 +99,22 @@ def fetch_printful_product_detail(product_id: int, store: PrintfulStore) -> Dict
     
     data = response.json()
     return data.get("result", {})
+
+async def fetch_printful_product_detail_async(product_id: int, store: PrintfulStore) -> Dict:
+    """Fetch product detail from Printful API (ASYNC version)"""
+    api_key = store.token
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "X-PF-Store-Id": store.store_id
+    }
+    
+    async with httpx.AsyncClient() as client:
+        response = await client.get(f"https://api.printful.com/store/products/{product_id}", headers=headers)
+        if response.status_code != 200:
+            raise ValueError(f"Failed to fetch product detail from Printful: {response.text}")
+        
+        data = response.json()
+        return data.get("result", {})
 
 def convert_printful_products_to_models(printful_data: List[Dict]) -> List[Product]:
     """Convert Printful product data to Product models"""

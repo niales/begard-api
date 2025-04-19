@@ -5,14 +5,27 @@ from datetime import datetime, timedelta, timezone
 from db import get_db, EnrichedProduct
 from models import Product, ProductsResponse, ProductDetailResponse
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
 import printful_client
 from pydantic import BaseModel
 import os
 import secrets
 from enum import Enum
 from admin import router as admin_router
+from routers.orders import router as orders_router
+from routers.addresses import router as addresses_router
 from product_logic import enrich_products_from_db
+
+# Import FastAPI-Users
+from auth import fastapi_users, jwt_auth_backend, cookie_auth_backend
+from schemas.users import UserCreate, UserRead, UserUpdate, UserRegisterResponse
+from fastapi_users.schemas import model_validate
+from passlib.context import CryptContext
+
+# Create a user registration response model that doesn't include addresses
+class UserRegisterRead(UserRead):
+    addresses: Optional[List] = None  # Override the addresses field
 
 app = FastAPI()
 
@@ -36,14 +49,16 @@ _products_list_cache = {
 }
 PRODUCTS_LIST_CACHE_DURATION = timedelta(minutes=30)
 
-def enrich_product_detail_from_db(product_detail: ProductDetailResponse, db: Session) -> ProductDetailResponse:
+async def enrich_product_detail_from_db(product_detail: ProductDetailResponse, db: AsyncSession) -> ProductDetailResponse:
     """Enrich product detail with additional data from our database"""
     if product_detail.sync_product and product_detail.sync_product.id:
         # Look up the product in our database
-        enriched_product = db.query(EnrichedProduct).filter(
+        stmt = select(EnrichedProduct).where(
             EnrichedProduct.product_id == str(product_detail.sync_product.id),
             EnrichedProduct.source == 'printful'
-        ).first()
+        )
+        result = await db.execute(stmt)
+        enriched_product = result.scalars().first()
         
         if enriched_product:
             product_detail.audience = enriched_product.audience
@@ -53,11 +68,11 @@ def enrich_product_detail_from_db(product_detail: ProductDetailResponse, db: Ses
     return product_detail
 
 @app.get("/health")
-def health():
+async def health():
     return {"status": "ok"}
 
 @app.get("/products", response_model=ProductsResponse)
-def get_products(db=Depends(get_db)) -> ProductsResponse:
+async def get_products(db: AsyncSession = Depends(get_db)) -> ProductsResponse:
     now = datetime.now(timezone.utc)
     # Check products list cache
     if (
@@ -69,16 +84,16 @@ def get_products(db=Depends(get_db)) -> ProductsResponse:
     
     try:
         # Get Printful store information
-        store = printful_client.get_printful_store(db)
+        store = await printful_client.get_printful_store_async(db)
         
         # Fetch products from Printful
-        printful_data = printful_client.fetch_printful_products(store)
+        printful_data = await printful_client.fetch_printful_products_async(store)
         
         # Convert to our models
         products = printful_client.convert_printful_products_to_models(printful_data)
         
         # Enrich products with our database data
-        products = enrich_products_from_db(products, db)
+        products = await enrich_products_from_db_async(products, db)
         
         # Build response
         products_response = ProductsResponse(products=products)
@@ -92,7 +107,7 @@ def get_products(db=Depends(get_db)) -> ProductsResponse:
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 @app.get("/products/{product_id}", response_model=ProductDetailResponse)
-def get_product(product_id: int, db=Depends(get_db)) -> ProductDetailResponse:
+async def get_product(product_id: int, db: AsyncSession = Depends(get_db)) -> ProductDetailResponse:
     now = datetime.now(timezone.utc)
     # Check product detail cache
     cache_entry = _product_detail_cache.get(product_id)
@@ -103,16 +118,16 @@ def get_product(product_id: int, db=Depends(get_db)) -> ProductDetailResponse:
     
     try:
         # Get Printful store information
-        store = printful_client.get_printful_store(db)
+        store = await printful_client.get_printful_store_async(db)
         
         # Fetch product detail from Printful
-        printful_data = printful_client.fetch_printful_product_detail(product_id, store)
+        printful_data = await printful_client.fetch_printful_product_detail_async(product_id, store)
         
         # Convert to our model
         product_detail = printful_client.convert_printful_product_detail_to_model(printful_data)
         
         # Enrich product detail with our database data
-        product_detail = enrich_product_detail_from_db(product_detail, db)
+        product_detail = await enrich_product_detail_from_db(product_detail, db)
         
         # Update cache
         _product_detail_cache[product_id] = (product_detail, now)
@@ -121,4 +136,79 @@ def get_product(product_id: int, db=Depends(get_db)) -> ProductDetailResponse:
     except ValueError as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
 
-app.include_router(admin_router) 
+# Include the routers
+app.include_router(admin_router)
+app.include_router(orders_router)
+app.include_router(addresses_router)
+
+# Include FastAPI-Users routers
+app.include_router(
+    fastapi_users.get_auth_router(jwt_auth_backend),
+    prefix="/auth/jwt",
+    tags=["auth"],
+)
+app.include_router(
+    fastapi_users.get_auth_router(cookie_auth_backend),
+    prefix="/auth/cookie",
+    tags=["auth"],
+)
+app.include_router(
+    fastapi_users.get_register_router(UserRegisterResponse, UserCreate),
+    prefix="/auth",
+    tags=["auth"],
+)
+app.include_router(
+    fastapi_users.get_reset_password_router(),
+    prefix="/auth",
+    tags=["auth"],
+)
+app.include_router(
+    fastapi_users.get_verify_router(UserRegisterResponse),
+    prefix="/auth",
+    tags=["auth"],
+)
+
+# First import and include the custom users router so it takes precedence
+from routers.users import router as users_router
+app.include_router(users_router)
+
+# Then include the general FastAPI-Users router (our custom routes will be matched first)
+app.include_router(
+    fastapi_users.get_users_router(
+        UserRead, 
+        UserUpdate,
+    ),
+    prefix="/users",
+    tags=["users"],
+)
+
+# If you want to add Google OAuth (requires Google OAuth credentials)
+# Uncomment this when you have Google credentials
+"""
+from fastapi_users.authentication.strategy.db import DatabaseStrategy
+from httpx_oauth.clients.google import GoogleOAuth2
+
+# Configure Google OAuth
+google_oauth_client = GoogleOAuth2(
+    os.getenv("GOOGLE_CLIENT_ID", ""), 
+    os.getenv("GOOGLE_CLIENT_SECRET", ""),
+    scopes=["email", "profile"]
+)
+
+# Include OAuth router
+app.include_router(
+    fastapi_users.get_oauth_router(
+        google_oauth_client,
+        cookie_auth_backend,
+        os.getenv("JWT_SECRET", "SECRET"),
+        redirect_url=os.getenv("OAUTH_REDIRECT_URL", "http://localhost:3000/auth/google/callback"),
+    ),
+    prefix="/auth/google",
+    tags=["auth"],
+)
+"""
+
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+def get_password_hash(password: str) -> str:
+    return pwd_context.hash(password) 

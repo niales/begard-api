@@ -1,6 +1,11 @@
 fastapi
 uvicorn
 mysql-connector-python
+asyncmy
 requests
-sqlalchemy
-alembic 
+sqlalchemy>=2.0.0
+alembic
+fastapi-users[sqlalchemy]
+pydantic[email]
+httpx-oauth
+passlib[bcrypt] 
