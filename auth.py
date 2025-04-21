@@ -87,12 +87,12 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
             return await super().create(user_create, safe, request)
         except IntegrityError as e:
             error_message = str(e)
-            if "ix_users_username" in error_message:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Username already exists. Please choose a different username.",
-                )
-            elif "ix_users_email" in error_message:
+            # if "ix_users_username" in error_message:  # Removed username error handling
+            #     raise HTTPException(
+            #         status_code=status.HTTP_400_BAD_REQUEST,
+            #         detail="Username already exists. Please choose a different username.",
+            #     )
+            if "ix_users_email" in error_message:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Email already registered. Please use a different email address.",

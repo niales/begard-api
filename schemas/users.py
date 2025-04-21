@@ -53,7 +53,6 @@ class AddressRead(AddressBase):
 class UserRead(schemas.BaseUser[int]):
     id: int
     email: EmailStr
-    username: str
     full_name: Optional[str] = None
     is_active: bool = True
     is_superuser: bool = False
@@ -64,13 +63,11 @@ class UserRead(schemas.BaseUser[int]):
     model_config = {"from_attributes": True}
 
 class UserCreate(schemas.BaseUserCreate):
-    username: str
     email: EmailStr
     password: str
     full_name: Optional[str] = None
 
 class UserUpdate(schemas.BaseUserUpdate):
-    username: Optional[str] = None
     password: Optional[str] = None
     email: Optional[EmailStr] = None
     full_name: Optional[str] = None
@@ -80,7 +77,6 @@ class UserUpdate(schemas.BaseUserUpdate):
 class UserRegisterResponse(BaseModel):
     id: int
     email: EmailStr
-    username: str
     full_name: Optional[str] = None
     is_active: bool = True
     is_superuser: bool = False

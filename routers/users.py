@@ -46,7 +46,7 @@ async def update_user_me(
             update_data["hashed_password"] = get_password_hash(update_data.pop("password"))
         
         for key, value in update_data.items():
-            if key not in ["is_active", "is_superuser", "is_verified", "username", "email"]:  # Don't allow changing these fields
+            if key not in ["is_active", "is_superuser", "is_verified", "email"]:  # Don't allow changing these fields
                 setattr(current_user, key, value)
         
         await db.commit()
@@ -61,12 +61,7 @@ async def update_user_me(
     except IntegrityError as e:
         await db.rollback()
         error_message = str(e)
-        if "ix_users_username" in error_message:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Username already exists. Please choose a different username."
-            )
-        elif "ix_users_email" in error_message:
+        if "ix_users_email" in error_message:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Email already registered. Please use a different email address."
@@ -126,7 +121,8 @@ async def update_user(
             update_data["hashed_password"] = get_password_hash(update_data.pop("password"))
         
         for key, value in update_data.items():
-            setattr(db_user, key, value)
+            if key not in ["is_active", "is_superuser", "is_verified", "email"]:  # Don't allow changing these fields
+                setattr(db_user, key, value)
         
         await db.commit()
         
@@ -140,12 +136,7 @@ async def update_user(
     except IntegrityError as e:
         await db.rollback()
         error_message = str(e)
-        if "ix_users_username" in error_message:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Username already exists. Please choose a different username."
-            )
-        elif "ix_users_email" in error_message:
+        if "ix_users_email" in error_message:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Email already registered. Please use a different email address."

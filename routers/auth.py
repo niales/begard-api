@@ -27,7 +27,7 @@ class Token(BaseModel):
     token_type: str
     
 class TokenData(BaseModel):
-    username: Optional[str] = None
+    email: Optional[str] = None
 
 def verify_password(plain_password, hashed_password):
     return pwd_context.verify(plain_password, hashed_password)
@@ -35,13 +35,13 @@ def verify_password(plain_password, hashed_password):
 def get_password_hash(password):
     return pwd_context.hash(password)
 
-async def get_user(db: AsyncSession, username: str):
-    stmt = select(User).where(User.username == username)
+async def get_user(db: AsyncSession, email: str):
+    stmt = select(User).where(User.email == email)
     result = await db.execute(stmt)
     return result.scalars().first()
 
-async def authenticate_user(db: AsyncSession, username: str, password: str):
-    user = await get_user(db, username)
+async def authenticate_user(db: AsyncSession, email: str, password: str):
+    user = await get_user(db, email)
     if not user:
         return False
     if not verify_password(password, user.hashed_password):
@@ -66,13 +66,13 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: AsyncSession
     )
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
+        email: str = payload.get("sub")
+        if email is None:
             raise credentials_exception
-        token_data = TokenData(username=username)
+        token_data = TokenData(email=email)
     except JWTError:
         raise credentials_exception
-    user = await get_user(db, username=token_data.username)
+    user = await get_user(db, email=token_data.email)
     if user is None:
         raise credentials_exception
     return user
@@ -96,26 +96,26 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or password",
+            detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.username}, expires_delta=access_token_expires
+        data={"sub": user.email}, expires_delta=access_token_expires
     )
     return {"access_token": access_token, "token_type": "bearer"}
 
 @router.post("/register", response_model=UserRead)
 async def register_new_user(user_data: UserCreate, db: AsyncSession = Depends(get_db)):
     # Check if user already exists
-    db_user = await get_user(db, username=user_data.username)
+    db_user = await get_user(db, email=user_data.email)
     if db_user:
-        raise HTTPException(status_code=400, detail="Username already registered")
+        raise HTTPException(status_code=400, detail="Email already registered")
     
     # Create new user
     hashed_password = get_password_hash(user_data.password)
     db_user = User(
-        username=user_data.username,
+        email=user_data.email,
         hashed_password=hashed_password,
         full_name=user_data.full_name,
         is_active=True,
