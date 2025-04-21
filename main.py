@@ -15,7 +15,7 @@ from enum import Enum
 from admin import router as admin_router
 from routers.orders import router as orders_router
 from routers.addresses import router as addresses_router
-from product_logic import enrich_products_from_db
+from product_logic import enrich_products_from_db_async
 
 # Import FastAPI-Users
 from auth import fastapi_users, jwt_auth_backend, cookie_auth_backend
