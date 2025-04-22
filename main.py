@@ -15,6 +15,8 @@ from enum import Enum
 from admin import router as admin_router
 from routers.orders import router as orders_router
 from routers.addresses import router as addresses_router
+from routers.payments import router as payments_router
+from routers.webhooks import router as webhooks_router
 from product_logic import enrich_products_from_db_async
 
 # Import FastAPI-Users
@@ -140,6 +142,8 @@ async def get_product(product_id: int, db: AsyncSession = Depends(get_db)) -> Pr
 app.include_router(admin_router)
 app.include_router(orders_router)
 app.include_router(addresses_router)
+app.include_router(payments_router)
+app.include_router(webhooks_router)
 
 # Include FastAPI-Users routers
 app.include_router(

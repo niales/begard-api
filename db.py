@@ -35,6 +35,15 @@ class PrintfulStore(Base):
     store_id = Column(String(64), nullable=False)
     token_generation_date = Column(DateTime, nullable=False, default=datetime.utcnow)
 
+class StripeSettings(Base):
+    __tablename__ = 'stripe_settings'
+    id = Column(Integer, primary_key=True, index=True)
+    public_key = Column(String(255), nullable=False)
+    secret_key = Column(String(255), nullable=False)
+    webhook_secret = Column(String(255), nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    live_mode = Column(Boolean, default=False, nullable=False)  # Test mode or live mode
+
 class User(SQLAlchemyBaseUserTable[int], Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, index=True)
@@ -50,10 +59,14 @@ class User(SQLAlchemyBaseUserTable[int], Base):
     shipping_address = Column(String(512), nullable=True)  # Legacy field, kept for backward compatibility
     phone_number = Column(String(32), nullable=True)
     
+    # Stripe customer ID
+    stripe_customer_id = Column(String(255), nullable=True)
+    
     # Relationships
     oauth_accounts = relationship("OAuthAccount", back_populates="user", cascade="all, delete-orphan")
     orders = relationship("Order", back_populates="user", cascade="all, delete-orphan")
     addresses = relationship("Address", back_populates="user", cascade="all, delete-orphan")
+    payment_methods = relationship("PaymentMethod", back_populates="user", cascade="all, delete-orphan")
 
 class Address(Base):
     __tablename__ = "addresses"
@@ -82,6 +95,29 @@ class Address(Base):
     
     # Relationship
     user = relationship("User", back_populates="addresses")
+
+class PaymentMethod(Base):
+    __tablename__ = "payment_methods"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    
+    # Payment method details
+    stripe_payment_method_id = Column(String(255), nullable=False)
+    payment_type = Column(String(50), nullable=False)  # "card", "bank_account", etc.
+    last_four = Column(String(4), nullable=True)  # Last 4 digits of card or account
+    expiry_month = Column(Integer, nullable=True)  # For cards
+    expiry_year = Column(Integer, nullable=True)   # For cards
+    brand = Column(String(50), nullable=True)  # Card brand: Visa, Mastercard, etc.
+    
+    # Is this the default payment method
+    is_default = Column(Boolean, default=False, nullable=False)
+    
+    # Timestamps
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    
+    # Relationship
+    user = relationship("User", back_populates="payment_methods")
 
 class OAuthAccount(Base):
     __tablename__ = "oauth_accounts"
@@ -112,9 +148,26 @@ class Order(Base):
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
     status = Column(String(50), nullable=False, default='pending')
     total_amount = Column(Integer, nullable=False)  # Stored in cents
-    payment_id = Column(String(255), nullable=True)  # External payment reference
+    
+    # Payment related fields
+    payment_id = Column(String(255), nullable=True)  # External payment reference (legacy)
+    stripe_payment_intent_id = Column(String(255), nullable=True)
+    payment_status = Column(String(50), nullable=False, default='unpaid')  # unpaid, paid, refunded, failed
+    payment_method_id = Column(Integer, ForeignKey('payment_methods.id'), nullable=True)
+    
+    # Printful related fields
+    printful_order_id = Column(String(255), nullable=True)
+    fulfillment_status = Column(String(50), nullable=True)  # draft, pending, fulfilled, canceled, etc.
+    tracking_number = Column(String(255), nullable=True)
+    shipping_carrier = Column(String(100), nullable=True)
+    estimated_delivery_date = Column(DateTime, nullable=True)
+    shipping_cost = Column(Integer, nullable=True)  # Stored in cents
+    
+    # Address related fields
     shipping_address = Column(String(512), nullable=True)
     shipping_address_id = Column(Integer, ForeignKey('addresses.id'), nullable=True)
+    
+    # Timestamps
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     
@@ -122,6 +175,7 @@ class Order(Base):
     user = relationship("User", back_populates="orders")
     items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")
     address = relationship("Address", foreign_keys=[shipping_address_id])
+    payment_method = relationship("PaymentMethod", foreign_keys=[payment_method_id])
 
 class OrderItem(Base):
     __tablename__ = 'order_items'
@@ -132,6 +186,9 @@ class OrderItem(Base):
     quantity = Column(Integer, nullable=False, default=1)
     unit_price = Column(Integer, nullable=False)  # Stored in cents
     product_data = Column(JSON, nullable=False)  # JSON data of the product at order time
+    
+    # Printful related fields
+    printful_item_id = Column(String(255), nullable=True)
     
     # Relationships
     order = relationship("Order", back_populates="items")

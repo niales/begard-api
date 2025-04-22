@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from datetime import datetime
 from pydantic import BaseModel, EmailStr, Field, validator, ConfigDict
 
@@ -49,6 +49,32 @@ class AddressRead(AddressBase):
     
     model_config = {"from_attributes": True}
 
+# Payment Method Schemas
+class PaymentMethodBase(BaseModel):
+    payment_type: str
+    last_four: Optional[str] = None
+    expiry_month: Optional[int] = None
+    expiry_year: Optional[int] = None
+    brand: Optional[str] = None
+    is_default: bool = False
+
+class PaymentMethodCreate(BaseModel):
+    # We only need the payment method ID from Stripe
+    # All other details will be fetched from Stripe
+    stripe_payment_method_id: str
+    is_default: bool = False
+
+class PaymentMethodRead(PaymentMethodBase):
+    id: int
+    stripe_payment_method_id: str
+    created_at: datetime
+    updated_at: datetime
+    
+    model_config = {"from_attributes": True}
+
+class PaymentMethodUpdate(BaseModel):
+    is_default: Optional[bool] = None
+
 # User Schemas
 class UserRead(schemas.BaseUser[int]):
     id: int
@@ -59,6 +85,8 @@ class UserRead(schemas.BaseUser[int]):
     is_verified: bool = False
     registered_at: datetime
     addresses: Optional[List[AddressRead]] = None
+    payment_methods: Optional[List[PaymentMethodRead]] = None
+    stripe_customer_id: Optional[str] = None
     
     model_config = {"from_attributes": True}
 
@@ -97,6 +125,8 @@ class OrderItemCreate(OrderItemBase):
 
 class OrderItemRead(OrderItemBase):
     id: int
+    printful_item_id: Optional[str] = None
+    product_data: Optional[Dict[str, Any]] = None
     
     model_config = {"from_attributes": True}
 
@@ -106,11 +136,20 @@ class OrderBase(BaseModel):
 
 class OrderCreate(OrderBase):
     items: List[OrderItemCreate]
+    payment_method_id: Optional[int] = None  # ID of saved payment method to use
 
 class OrderRead(OrderBase):
     id: int
     status: str
     total_amount: int
+    payment_status: str
+    stripe_payment_intent_id: Optional[str] = None
+    printful_order_id: Optional[str] = None
+    fulfillment_status: Optional[str] = None
+    tracking_number: Optional[str] = None
+    shipping_carrier: Optional[str] = None
+    estimated_delivery_date: Optional[datetime] = None
+    shipping_cost: Optional[int] = None
     created_at: datetime
     items: List[OrderItemRead]
     
@@ -119,4 +158,22 @@ class OrderRead(OrderBase):
 class OrderUpdate(BaseModel):
     status: Optional[str] = None
     shipping_address: Optional[str] = None
-    shipping_address_id: Optional[int] = None 
+    shipping_address_id: Optional[int] = None
+    payment_method_id: Optional[int] = None
+
+# Payment Schemas
+class PaymentIntentCreate(BaseModel):
+    order_id: int
+    payment_method_id: Optional[int] = None
+
+class PaymentIntentResponse(BaseModel):
+    client_secret: str
+    payment_intent_id: str
+    amount: int
+    currency: str = "usd"
+    status: str
+
+class WebhookEvent(BaseModel):
+    id: str
+    type: str
+    data: Dict[str, Any] 

@@ -17,8 +17,11 @@ async def read_user_me(
     db: AsyncSession = Depends(get_db)
 ):
     print("Custom /users/me route was hit!")
-    # Fetch the user again with addresses eagerly loaded
-    stmt = select(User).options(selectinload(User.addresses)).where(User.id == current_user.id)
+    # Fetch the user again with addresses and payment_methods eagerly loaded
+    stmt = select(User).options(
+        selectinload(User.addresses),
+        selectinload(User.payment_methods)
+    ).where(User.id == current_user.id)
     result = await db.execute(stmt)
     user_with_addresses = result.scalars().first()
 
@@ -51,8 +54,11 @@ async def update_user_me(
         
         await db.commit()
         
-        # Reload the user with addresses to avoid the greenlet error
-        stmt = select(User).options(selectinload(User.addresses)).where(User.id == current_user.id)
+        # Reload the user with addresses and payment_methods to avoid the greenlet error
+        stmt = select(User).options(
+            selectinload(User.addresses),
+            selectinload(User.payment_methods)
+        ).where(User.id == current_user.id)
         result = await db.execute(stmt)
         updated_user = result.scalars().first()
         
@@ -78,7 +84,10 @@ async def get_users(
     superuser: User = Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(User).options(selectinload(User.addresses)).offset(skip).limit(limit)
+    stmt = select(User).options(
+        selectinload(User.addresses),
+        selectinload(User.payment_methods)
+    ).offset(skip).limit(limit)
     result = await db.execute(stmt)
     users = result.scalars().all()
     return users
@@ -89,7 +98,10 @@ async def get_user(
     superuser: User = Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(User).options(selectinload(User.addresses)).where(User.id == user_id)
+    stmt = select(User).options(
+        selectinload(User.addresses),
+        selectinload(User.payment_methods)
+    ).where(User.id == user_id)
     result = await db.execute(stmt)
     user = result.scalars().first()
     
@@ -126,8 +138,11 @@ async def update_user(
         
         await db.commit()
         
-        # Reload the user with addresses to avoid the greenlet error
-        stmt = select(User).options(selectinload(User.addresses)).where(User.id == user_id)
+        # Reload the user with addresses and payment_methods to avoid the greenlet error
+        stmt = select(User).options(
+            selectinload(User.addresses),
+            selectinload(User.payment_methods)
+        ).where(User.id == user_id)
         result = await db.execute(stmt)
         updated_user = result.scalars().first()
         
