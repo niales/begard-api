@@ -3,25 +3,28 @@ import secrets
 from fastapi import Depends, HTTPException, Security, Header, APIRouter
 from pydantic import BaseModel
 from enum import Enum
-from db import get_db, EnrichedProduct
+from db import get_db, EnrichedProduct, User
 from models import ProductDetailResponse
 from typing import Optional
+from auth import current_superuser
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
 
 router = APIRouter()
 
 # Get API key from environment or use a default for development
-ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "dev-api-key-change-me-in-production")
+# ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "dev-api-key-change-me-in-production")
 
 # Security dependency for admin routes
-def verify_api_key(x_api_key: str = Header(...)):
-    """Verify that the API key in the X-API-Key header is valid"""
-    if not secrets.compare_digest(x_api_key, ADMIN_API_KEY):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid API Key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
-    return x_api_key
+# def verify_api_key(x_api_key: str = Header(...)):
+#     """Verify that the API key in the X-API-Key header is valid"""
+#     if not secrets.compare_digest(x_api_key, ADMIN_API_KEY):
+#         raise HTTPException(
+#             status_code=401,
+#             detail="Invalid API Key",
+#             headers={"WWW-Authenticate": "ApiKey"},
+#         )
+#     return x_api_key
 
 class ProductSource(str, Enum):
     printful = "printful"
@@ -36,18 +39,21 @@ class ProductEnrichment(BaseModel):
     featured: Optional[bool] = None
 
 @router.put("/admin/enrich-product", response_model=dict)
-def enrich_product(
+async def enrich_product(
     enrichment: ProductEnrichment, 
-    db=Depends(get_db),
-    api_key: str = Security(verify_api_key)
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser)
 ):
     """Update or create enrichment data for a product"""
     from main import _products_list_cache, _product_detail_cache
-    # Check if product enrichment already exists
-    existing = db.query(EnrichedProduct).filter(
+    
+    # Check if product enrichment already exists using async syntax
+    stmt = select(EnrichedProduct).where(
         EnrichedProduct.product_id == enrichment.product_id,
         EnrichedProduct.source == enrichment.source.value
-    ).first()
+    )
+    result = await db.execute(stmt)
+    existing = result.scalar_one_or_none()
     
     if existing:
         # Update existing record
@@ -57,7 +63,7 @@ def enrich_product(
             existing.category = enrichment.category
         if enrichment.featured is not None:
             existing.featured = enrichment.featured
-        db.commit()
+        await db.commit()
         
         # Clear cache to ensure updated data is returned on next request
         _products_list_cache['data'] = None
@@ -79,7 +85,7 @@ def enrich_product(
         featured=enrichment.featured if enrichment.featured is not None else False
     )
     db.add(new_enrichment)
-    db.commit()
+    await db.commit()
     
     # Clear cache
     _products_list_cache['data'] = None
@@ -93,6 +99,7 @@ def enrich_product(
     return {"message": "Product enrichment created successfully"}
 
 @router.get("/admin/verify", response_model=dict)
-def verify_admin_access(api_key: str = Security(verify_api_key)):
-    """Verify if the provided admin API key is valid"""
-    return {"status": "ok", "message": "API key is valid"} 
+async def verify_admin_access(current_user: User = Depends(current_superuser)):
+    """Verify if the current user is a superuser"""
+    # The dependency already handles the check, so if we reach here, the user is a superuser.
+    return {"status": "ok", "message": "Current user is a superuser"} 
