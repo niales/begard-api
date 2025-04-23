@@ -118,13 +118,15 @@ class OrderItemBase(BaseModel):
     product_id: str
     variant_id: str
     quantity: int = 1
-    unit_price: int  # in cents
 
+# For OrderItemCreate, we don't accept unit_price from client
 class OrderItemCreate(OrderItemBase):
     pass
 
+# For OrderItemRead, we include unit_price in the response
 class OrderItemRead(OrderItemBase):
     id: int
+    unit_price: int  # in cents
     printful_item_id: Optional[str] = None
     product_data: Optional[Dict[str, Any]] = None
     
@@ -157,8 +159,7 @@ class OrderRead(OrderBase):
 
 class OrderUpdate(BaseModel):
     status: Optional[str] = None
-    shipping_address: Optional[str] = None
-    shipping_address_id: Optional[int] = None
+    shipping_address_id: int
     payment_method_id: Optional[int] = None
 
 # Payment Schemas

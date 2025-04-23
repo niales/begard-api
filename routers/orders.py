@@ -2,12 +2,13 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_
 from sqlalchemy.future import select
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 import datetime
 
 from db import get_db, User, Order, OrderItem, Address
 from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead
 from auth import current_active_user, current_superuser
+import printful_client
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -17,8 +18,67 @@ async def create_order(
     user: User = Depends(current_active_user),
     db: AsyncSession = Depends(get_db)
 ):
-    # Calculate total amount from items
-    total_amount = sum(item.unit_price * item.quantity for item in order.items)
+    # Get Printful store information
+    store = await printful_client.get_printful_store_async(db)
+    
+    # Initialize variables for storing verified items and total amount
+    verified_items = []
+    total_amount = 0
+    
+    # Fetch and verify each item from Printful
+    for item in order.items:
+        try:
+            # Fetch product details from Printful
+            product_data = await printful_client.fetch_printful_product_detail_async(
+                int(item.product_id), store
+            )
+            
+            # Find the correct variant and get its price
+            variant_found = False
+            variant_price = 0
+            variant_name = "Unknown Variant"
+            product_name = product_data.get("sync_product", {}).get("name", "Unknown Product")
+            thumbnail_url = product_data.get("sync_product", {}).get("thumbnail_url", "")
+            
+            # Look through all variants to find the matching one
+            for variant in product_data.get("sync_variants", []):
+                if str(variant.get("id")) == item.variant_id:
+                    variant_found = True
+                    # Get price and convert from dollars to cents
+                    variant_price = int(float(variant.get("retail_price", "0")) * 100)
+                    variant_name = variant.get("name", "Variant")
+                    break
+            
+            if not variant_found:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid variant ID: {item.variant_id} for product ID: {item.product_id}"
+                )
+            
+            # Create product data to store with order item
+            product_data_to_store = {
+                "name": product_name,
+                "variant": variant_name,
+                "thumbnail_url": thumbnail_url
+            }
+            
+            # Add to verified items list
+            verified_items.append({
+                "product_id": item.product_id,
+                "variant_id": item.variant_id,
+                "quantity": item.quantity,
+                "unit_price": variant_price,
+                "product_data": product_data_to_store
+            })
+            
+            # Add to total amount
+            total_amount += variant_price * item.quantity
+            
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Error verifying product: {str(e)}"
+            )
     
     # Get shipping address based on preference
     shipping_address_text = None
@@ -86,29 +146,34 @@ async def create_order(
             detail="Shipping address is required. Please provide an address or set a default shipping address."
         )
     
-    # Create order
+    # Create order with verified total amount
     db_order = Order(
         user_id=user.id,
         total_amount=total_amount,
         shipping_address=shipping_address_text,
         shipping_address_id=order.shipping_address_id,
         status="pending",
+        payment_status="unpaid",
         created_at=datetime.datetime.now(),
         updated_at=datetime.datetime.now()
     )
+    
+    # Add payment method if provided
+    if order.payment_method_id:
+        db_order.payment_method_id = order.payment_method_id
+    
     db.add(db_order)
     await db.flush()  # Get ID without committing transaction
     
-    # Create order items
-    for item in order.items:
-        # Create order item directly from the provided data
+    # Create order items with verified prices and data
+    for item_data in verified_items:
         order_item = OrderItem(
             order_id=db_order.id,
-            product_id=item.product_id,
-            variant_id=item.variant_id,
-            quantity=item.quantity,
-            unit_price=item.unit_price,
-            product_data={"name": "Product", "variant": "Variant"},  # Placeholder data
+            product_id=item_data["product_id"],
+            variant_id=item_data["variant_id"],
+            quantity=item_data["quantity"],
+            unit_price=item_data["unit_price"],  # Server-verified price
+            product_data=item_data["product_data"]  # Detailed product data
         )
         db.add(order_item)
     
