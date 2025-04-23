@@ -11,3 +11,5 @@ httpx-oauth
 passlib[bcrypt]
 fastapi-mail
 stripe
+slowapi
+httpx

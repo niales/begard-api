@@ -24,6 +24,9 @@ from auth import fastapi_users, jwt_auth_backend, cookie_auth_backend
 from schemas.users import UserCreate, UserRead, UserUpdate, UserRegisterResponse
 from fastapi_users.schemas import model_validate
 from passlib.context import CryptContext
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
 
 # Create a user registration response model that doesn't include addresses
 class UserRegisterRead(UserRead):
@@ -39,6 +42,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Add SlowAPI rate limiting middleware
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # In-memory cache for individual product detail responses
 _product_detail_cache = {}
@@ -161,16 +169,8 @@ app.include_router(
     prefix="/auth",
     tags=["auth"],
 )
-app.include_router(
-    fastapi_users.get_reset_password_router(),
-    prefix="/auth",
-    tags=["auth"],
-)
-app.include_router(
-    fastapi_users.get_verify_router(UserRegisterResponse),
-    prefix="/auth",
-    tags=["auth"],
-)
+from routers.limited_auth import router as limited_auth_router
+app.include_router(limited_auth_router)
 
 # First import and include the custom users router so it takes precedence
 from routers.users import router as users_router

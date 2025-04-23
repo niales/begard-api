@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta
 from typing import Optional, Union
+import os
+import httpx
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Form
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -28,6 +30,8 @@ class Token(BaseModel):
     
 class TokenData(BaseModel):
     email: Optional[str] = None
+
+HCAPTCHA_SECRET = os.getenv("HCAPTCHA_SECRET", "0x0000000000000000000000000000000000000000")
 
 def verify_password(plain_password, hashed_password):
     return pwd_context.verify(plain_password, hashed_password)
@@ -90,6 +94,20 @@ async def get_current_superuser(current_user: User = Depends(get_current_user)) 
         )
     return current_user
 
+async def verify_hcaptcha(token: str) -> bool:
+    if not HCAPTCHA_SECRET:
+        raise RuntimeError("HCAPTCHA_SECRET not set in environment")
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            "https://hcaptcha.com/siteverify",
+            data={
+                "secret": HCAPTCHA_SECRET,
+                "response": token,
+            },
+        )
+        result = response.json()
+        return result.get("success", False)
+
 @router.post("/token", response_model=Token)
 async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)):
     user = await authenticate_user(db, form_data.username, form_data.password)
@@ -106,12 +124,13 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
     return {"access_token": access_token, "token_type": "bearer"}
 
 @router.post("/register", response_model=UserRead)
-async def register_new_user(user_data: UserCreate, db: AsyncSession = Depends(get_db)):
+async def register_new_user(user_data: UserCreate, h_captcha_token: str = Form(...), db: AsyncSession = Depends(get_db)):
+    if not await verify_hcaptcha(h_captcha_token):
+        raise HTTPException(status_code=400, detail="Invalid CAPTCHA")
     # Check if user already exists
     db_user = await get_user(db, email=user_data.email)
     if db_user:
         raise HTTPException(status_code=400, detail="Email already registered")
-    
     # Create new user
     hashed_password = get_password_hash(user_data.password)
     db_user = User(
@@ -121,11 +140,9 @@ async def register_new_user(user_data: UserCreate, db: AsyncSession = Depends(ge
         is_active=True,
         is_superuser=False
     )
-    
     db.add(db_user)
     await db.commit()
     await db.refresh(db_user)
-    
     return db_user
 
 # Re-export functions for use in other routers
