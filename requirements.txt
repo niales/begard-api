@@ -10,3 +10,5 @@ pydantic[email]
 httpx-oauth
 passlib[bcrypt]
 fastapi-mail
+slowapi
+httpx
