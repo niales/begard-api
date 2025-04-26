@@ -42,7 +42,7 @@ conf = ConnectionConfig(
     MAIL_SSL_TLS=(os.getenv("MAIL_SSL_TLS", "False").lower() == 'true'),
     USE_CREDENTIALS=True,
     VALIDATE_CERTS=False, # Set to True in production with valid certs
-    TEMPLATE_FOLDER=None, # Not using templates for now
+    TEMPLATE_FOLDER="templates/email", # Using templates directory
 )
 
 # Cookie Transport
@@ -98,13 +98,17 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         message = MessageSchema(
             subject="Reset your password",
             recipients=[user.email],
-            body=f"Please click the link to reset your password: {reset_url}",
-            subtype=MessageType.html # Can change to html if needed
+            template_body={
+                "reset_url": reset_url,
+                "email": user.email,
+                "year": datetime.now().year
+            },
+            subtype=MessageType.html
         )
         
         fm = FastMail(conf)
         try:
-            await fm.send_message(message)
+            await fm.send_message(message, template_name="password_reset.html")
             print(f"Password reset email sent to {user.email}")
         except Exception as e:
             print(f"Failed to send password reset email to {user.email}: {e}")
@@ -119,13 +123,17 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         message = MessageSchema(
             subject="Verify your email address",
             recipients=[user.email],
-            body=f"Please click the link to verify your email: {verify_url}",
-            subtype=MessageType.html # Can change to html if needed
+            template_body={
+                "verify_url": verify_url,
+                "email": user.email,
+                "year": datetime.now().year
+            },
+            subtype=MessageType.html
         )
         
         fm = FastMail(conf)
         try:
-            await fm.send_message(message)
+            await fm.send_message(message, template_name="email_verification.html")
             print(f"Verification email sent to {user.email}")
         except Exception as e:
             print(f"Failed to send verification email to {user.email}: {e}")
