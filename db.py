@@ -201,6 +201,7 @@ class EnrichedProduct(Base):
     audience = Column(String(64), nullable=True)  # e.g., 'men', 'women', 'kids', 'unisex'
     category = Column(String(64), nullable=True)  # e.g., 't-shirts', 'hoodies', 'accessories'
     featured = Column(Boolean, nullable=False, default=False)  # Flag for featured products
+    begard_approved = Column(Boolean, nullable=False, default=False)  # Flag for begard approved products
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 class ThemeSettings(Base):

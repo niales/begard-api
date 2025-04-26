@@ -26,6 +26,7 @@ def enrich_products_from_db(products: List[Product], db: Session) -> List[Produc
             product.audience = ep.audience
             product.category = ep.category
             product.featured = ep.featured
+            product.begard_approved = ep.begard_approved
     
     return products
 
@@ -50,5 +51,6 @@ async def enrich_products_from_db_async(products: List[Product], db: AsyncSessio
             product.audience = ep.audience
             product.category = ep.category
             product.featured = ep.featured
+            product.begard_approved = ep.begard_approved
     
     return products 

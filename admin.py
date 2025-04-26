@@ -37,6 +37,7 @@ class ProductEnrichment(BaseModel):
     audience: Optional[str] = None
     category: Optional[str] = None
     featured: Optional[bool] = None
+    begard_approved: Optional[bool] = None
 
 @router.put("/admin/enrich-product", response_model=dict)
 async def enrich_product(
@@ -63,6 +64,8 @@ async def enrich_product(
             existing.category = enrichment.category
         if enrichment.featured is not None:
             existing.featured = enrichment.featured
+        if enrichment.begard_approved is not None:
+            existing.begard_approved = enrichment.begard_approved
         await db.commit()
         
         # Clear cache to ensure updated data is returned on next request
@@ -82,7 +85,8 @@ async def enrich_product(
         source=enrichment.source.value,
         audience=enrichment.audience,
         category=enrichment.category,
-        featured=enrichment.featured if enrichment.featured is not None else False
+        featured=enrichment.featured if enrichment.featured is not None else False,
+        begard_approved=enrichment.begard_approved if enrichment.begard_approved is not None else False
     )
     db.add(new_enrichment)
     await db.commit()
