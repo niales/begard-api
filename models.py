@@ -87,4 +87,14 @@ class ProductDetailResponse(BaseModel):
     source: str = Field(default="printful")
     audience: Optional[str] = None
     category: Optional[str] = None
-    featured: Optional[bool] = None 
+    featured: Optional[bool] = None
+
+class ThemeResponse(BaseModel):
+    id: int
+    name: str
+    active: bool
+    created_at: Optional[Any] = None
+    updated_at: Optional[Any] = None
+
+class ThemeUpdate(BaseModel):
+    name: str 

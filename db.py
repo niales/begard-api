@@ -203,6 +203,14 @@ class EnrichedProduct(Base):
     featured = Column(Boolean, nullable=False, default=False)  # Flag for featured products
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+class ThemeSettings(Base):
+    __tablename__ = 'theme_settings'
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(64), nullable=False)  # Theme name - referenced by the UI
+    active = Column(Boolean, default=False, nullable=False)  # Is this theme active?
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
 # Dependency to get the async DB session
 async def get_db():
     async with async_session_maker() as session:

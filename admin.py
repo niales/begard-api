@@ -3,9 +3,9 @@ import secrets
 from fastapi import Depends, HTTPException, Security, Header, APIRouter
 from pydantic import BaseModel
 from enum import Enum
-from db import get_db, EnrichedProduct, User
-from models import ProductDetailResponse
-from typing import Optional
+from db import get_db, EnrichedProduct, User, ThemeSettings
+from models import ProductDetailResponse, ThemeResponse, ThemeUpdate
+from typing import Optional, List
 from auth import current_superuser
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -103,3 +103,143 @@ async def verify_admin_access(current_user: User = Depends(current_superuser)):
     """Verify if the current user is a superuser"""
     # The dependency already handles the check, so if we reach here, the user is a superuser.
     return {"status": "ok", "message": "Current user is a superuser"} 
+
+@router.get("/theme", response_model=ThemeResponse)
+async def get_active_theme(db: AsyncSession = Depends(get_db)):
+    """Get the active theme for the website. This endpoint is public."""
+    # Find the active theme
+    stmt = select(ThemeSettings).where(ThemeSettings.active == True)
+    result = await db.execute(stmt)
+    theme = result.scalar_one_or_none()
+    
+    if not theme:
+        # If no active theme found, get the first theme
+        stmt = select(ThemeSettings)
+        result = await db.execute(stmt)
+        theme = result.scalar_one_or_none()
+        
+        if not theme:
+            # If no themes at all, raise an error
+            raise HTTPException(status_code=404, detail="No theme settings found")
+    
+    return theme
+
+@router.get("/admin/themes", response_model=List[ThemeResponse])
+async def get_all_themes(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser)
+):
+    """Get all themes. Admin only."""
+    # Get all themes
+    stmt = select(ThemeSettings)
+    result = await db.execute(stmt)
+    themes = result.scalars().all()
+    
+    if not themes:
+        return []
+    
+    return list(themes)
+
+@router.put("/admin/theme/{theme_id}", response_model=ThemeResponse)
+async def update_theme(
+    theme_id: int,
+    theme_update: ThemeUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser)
+):
+    """Update a theme name. Admin only."""
+    # Find the theme
+    stmt = select(ThemeSettings).where(ThemeSettings.id == theme_id)
+    result = await db.execute(stmt)
+    theme = result.scalar_one_or_none()
+    
+    if not theme:
+        raise HTTPException(status_code=404, detail=f"Theme with ID {theme_id} not found")
+    
+    # Update the theme name
+    theme.name = theme_update.name
+    
+    # Save changes
+    await db.commit()
+    await db.refresh(theme)
+    
+    return theme
+
+@router.post("/admin/theme", response_model=ThemeResponse)
+async def create_theme(
+    theme_data: ThemeUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser)
+):
+    """Create a new theme. Admin only."""
+    # Create new theme
+    new_theme = ThemeSettings(
+        name=theme_data.name,
+        active=False  # New themes are not active by default
+    )
+    
+    db.add(new_theme)
+    await db.commit()
+    await db.refresh(new_theme)
+    
+    return new_theme
+
+@router.post("/admin/theme/{theme_id}/activate", response_model=ThemeResponse)
+async def activate_theme(
+    theme_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser)
+):
+    """Set a theme as active. This will deactivate all other themes. Admin only."""
+    # Find the theme to activate
+    stmt = select(ThemeSettings).where(ThemeSettings.id == theme_id)
+    result = await db.execute(stmt)
+    theme_to_activate = result.scalar_one_or_none()
+    
+    if not theme_to_activate:
+        raise HTTPException(status_code=404, detail=f"Theme with ID {theme_id} not found")
+    
+    # Deactivate all themes
+    stmt = select(ThemeSettings)
+    result = await db.execute(stmt)
+    all_themes = result.scalars().all()
+    
+    for theme in all_themes:
+        theme.active = False
+    
+    # Activate the selected theme
+    theme_to_activate.active = True
+    
+    # Save changes
+    await db.commit()
+    await db.refresh(theme_to_activate)
+    
+    return theme_to_activate
+
+@router.delete("/admin/theme/{theme_id}", response_model=dict)
+async def delete_theme(
+    theme_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser)
+):
+    """Delete a theme. Cannot delete the active theme. Admin only."""
+    # Find the theme to delete
+    stmt = select(ThemeSettings).where(ThemeSettings.id == theme_id)
+    result = await db.execute(stmt)
+    theme_to_delete = result.scalar_one_or_none()
+    
+    if not theme_to_delete:
+        raise HTTPException(status_code=404, detail=f"Theme with ID {theme_id} not found")
+    
+    # Check if it's the active theme
+    if theme_to_delete.active:
+        raise HTTPException(
+            status_code=400, 
+            detail="Cannot delete the active theme. Activate another theme first."
+        )
+    
+    # Delete the theme
+    await db.delete(theme_to_delete)
+    await db.commit()
+    
+    return {"message": f"Theme '{theme_to_delete.name}' deleted successfully"} 
