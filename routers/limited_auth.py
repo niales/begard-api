@@ -4,6 +4,7 @@ import logging
 from fastapi import APIRouter, Request, Depends, Form, HTTPException, status
 from fastapi_users import FastAPIUsers, models
 from fastapi_users.manager import UserManagerDependency
+from fastapi_users.exceptions import UserNotExists
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -56,11 +57,15 @@ async def forgot_password(
     if not await verify_hcaptcha(h_captcha_token):
         raise HTTPException(status_code=400, detail="Invalid CAPTCHA")
     
-    # Get user by email
-    user = await user_manager.get_by_email(email)
-    
-    if user is not None and user.is_active:
-        await user_manager.forgot_password(user, request)
+    try:
+        # Get user by email
+        user = await user_manager.get_by_email(email)
+        
+        if user is not None and user.is_active:
+            await user_manager.forgot_password(user, request)
+    except UserNotExists:
+        # User doesn't exist, but we don't want to reveal this
+        pass
     
     # We always return OK to prevent email enumeration attacks
     return {"detail": "If your email is registered, you will receive a password reset link."}
@@ -77,11 +82,15 @@ async def request_verify(
     if not await verify_hcaptcha(h_captcha_token):
         raise HTTPException(status_code=400, detail="Invalid CAPTCHA")
     
-    # Get user by email
-    user = await user_manager.get_by_email(email)
-    
-    if user is not None and not user.is_verified:
-        await user_manager.request_verify(user, request)
+    try:
+        # Get user by email
+        user = await user_manager.get_by_email(email)
+        
+        if user is not None and not user.is_verified:
+            await user_manager.request_verify(user, request)
+    except UserNotExists:
+        # User doesn't exist, but we don't want to reveal this
+        pass
     
     # We always return OK to prevent email enumeration attacks
     return {"detail": "If your email is registered, you will receive a verification link."} 
