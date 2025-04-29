@@ -1,5 +1,6 @@
 import os
 import httpx
+import logging
 from fastapi import APIRouter, Request, Depends, Form, HTTPException, status
 from fastapi_users import FastAPIUsers, models
 from fastapi_users.manager import UserManagerDependency
@@ -18,10 +19,19 @@ limiter = Limiter(key_func=get_remote_address)
 RATE_LIMIT = "5/minute"
 
 HCAPTCHA_SECRET = os.getenv("HCAPTCHA_SECRET", "0x0000000000000000000000000000000000000000")
+# Set to True in development to bypass hCaptcha verification
+BYPASS_CAPTCHA = os.getenv("BYPASS_CAPTCHA", "false").lower() == "true"
 
 async def verify_hcaptcha(token: str) -> bool:
+    # In development mode, bypass verification if enabled
+    if BYPASS_CAPTCHA:
+        print("DEVELOPMENT MODE: Bypassing hCaptcha verification")
+        return True
+
     if not HCAPTCHA_SECRET:
         raise RuntimeError("HCAPTCHA_SECRET not set in environment")
+    
+    print(f"Verifying hCaptcha token (first 20 chars): {token[:20]}...")
     async with httpx.AsyncClient() as client:
         response = await client.post(
             "https://hcaptcha.com/siteverify",
@@ -31,6 +41,7 @@ async def verify_hcaptcha(token: str) -> bool:
             },
         )
         result = response.json()
+        print(f"hCaptcha verification response: {result}")
         return result.get("success", False)
 
 # Password reset endpoint (rate-limited, hCaptcha protected)
