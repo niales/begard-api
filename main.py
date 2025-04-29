@@ -172,6 +172,18 @@ app.include_router(
     prefix="/auth",
     tags=["auth"],
 )
+# Add the verify router
+app.include_router(
+    fastapi_users.get_verify_router(UserRegisterResponse),
+    prefix="/auth",
+    tags=["auth"],
+)
+# Add the reset password router
+app.include_router(
+    fastapi_users.get_reset_password_router(),
+    prefix="/auth",
+    tags=["auth"],
+)
 from routers.limited_auth import router as limited_auth_router
 app.include_router(limited_auth_router)
 
