@@ -17,6 +17,7 @@ from routers.orders import router as orders_router
 from routers.addresses import router as addresses_router
 from routers.payments import router as payments_router
 from routers.webhooks import router as webhooks_router
+from routers.instagram import router as instagram_router
 from product_logic import enrich_products_from_db_async
 
 # Import FastAPI-Users
@@ -153,6 +154,7 @@ app.include_router(orders_router)
 app.include_router(addresses_router)
 app.include_router(payments_router)
 app.include_router(webhooks_router)
+app.include_router(instagram_router)
 
 # Include FastAPI-Users routers
 app.include_router(
