@@ -4,6 +4,7 @@ from sqlalchemy import and_
 from sqlalchemy.future import select
 from typing import List, Optional, Dict, Any
 import datetime
+import os
 
 from db import get_db, User, Order, OrderItem, Address
 from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead
@@ -180,6 +181,61 @@ async def create_order(
     await db.commit()
     await db.refresh(db_order)
     
+    # Parse the shipping address for Printful
+    recipient = printful_client.parse_printful_address(shipping_address_text)
+    
+    # Prepare items for Printful order
+    printful_items = []
+    for item in verified_items:
+        printful_items.append({
+            "variant_id": int(item["variant_id"]),
+            "quantity": item["quantity"],
+            "retail_price": str(item["unit_price"] / 100),  # Convert back to dollars
+        })
+    
+    try:
+        # Check the environment
+        environment = os.getenv("ENVIRONMENT", "dev").lower()
+        
+        # Create external_id with appropriate prefix for test orders
+        external_id = f"order_{db_order.id}"
+        if environment != "prod":
+            external_id = f"TEST_{external_id}"
+        
+        # Create packing slip with test notice for non-production orders
+        packing_slip = None
+        if environment != "prod":
+            packing_slip = {
+                "message": "*** TEST ORDER - DO NOT PROCESS - TEST ORDER ***"
+            }
+        
+        # Create draft order in Printful
+        printful_order = await printful_client.create_printful_order_async(
+            recipient=recipient,
+            items=printful_items,
+            shipping_method=order.shipping_method_id if hasattr(order, 'shipping_method_id') else None,
+            store=store,
+            external_id=external_id,
+            packing_slip=packing_slip
+        )
+        
+        # Store the Printful order ID in our database
+        db_order.printful_order_id = str(printful_order.get("id"))
+        
+        # Set status to draft (never confirm here - this happens after payment)
+        db_order.status = "draft"
+        db_order.fulfillment_status = "draft"
+            
+        await db.commit()
+        await db.refresh(db_order)
+    except Exception as e:
+        # Log the error but don't fail the order creation
+        print(f"Error creating Printful order: {str(e)}")
+        db_order.status = "error"
+        # Cannot store notes if there's no column, so just log it
+        print(f"Order {db_order.id} error: {str(e)}")
+        await db.commit()
+    
     return db_order
 
 @router.get("/", response_model=List[OrderRead])
@@ -345,4 +401,152 @@ async def delete_order(
     await db.delete(order)
     await db.commit()
     
-    return None 
+    return None
+
+@router.post("/{order_id}/cancel", response_model=OrderRead)
+async def cancel_order(
+    order_id: int,
+    user: User = Depends(current_active_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Cancel an order in Printful
+    
+    This endpoint can only cancel orders that haven't started fulfillment yet.
+    Once fulfillment begins, orders cannot be cancelled.
+    """
+    # Get the order
+    stmt = select(Order).where(
+        and_(
+            Order.id == order_id,
+            Order.user_id == user.id
+        )
+    )
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found"
+        )
+    
+    # Check if the order has a Printful ID
+    if not order.printful_order_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Order has not been submitted to Printful"
+        )
+    
+    # Check if the order is in a cancellable state
+    # Orders can only be canceled if they are in 'draft', 'pending', or 'processing' state
+    # Orders that are 'fulfilled', 'shipped', or 'canceled' already cannot be canceled
+    if order.fulfillment_status in ["fulfilled", "shipped", "canceled", "returned"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Order cannot be canceled in '{order.fulfillment_status}' state"
+        )
+    
+    # Get Printful store
+    try:
+        store = await printful_client.get_printful_store_async(db)
+        
+        # Attempt to cancel the order in Printful
+        cancel_result = await printful_client.cancel_printful_order_async(
+            order_id=order.printful_order_id,
+            store=store
+        )
+        
+        # Update order status
+        order.status = "canceled"
+        order.fulfillment_status = "canceled"
+        order.updated_at = datetime.datetime.now()
+        
+        await db.commit()
+        await db.refresh(order)
+        
+        return order
+    except Exception as e:
+        # Provide detailed error message
+        error_message = str(e)
+        
+        # Handle specific error cases from Printful
+        if "cannot be canceled" in error_message.lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Order cannot be canceled because fulfillment has already begun"
+            )
+        
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to cancel order in Printful: {error_message}"
+        )
+
+@router.post("/admin/{order_id}/cancel", response_model=OrderRead)
+async def admin_cancel_order(
+    order_id: int,
+    admin: User = Depends(current_superuser),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Admin endpoint to cancel any order in Printful
+    """
+    # Get the order (admin can cancel any order)
+    stmt = select(Order).where(Order.id == order_id)
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found"
+        )
+    
+    # Check if the order has a Printful ID
+    if not order.printful_order_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Order has not been submitted to Printful"
+        )
+    
+    # Check if the order is in a cancellable state
+    if order.fulfillment_status in ["fulfilled", "shipped", "canceled", "returned"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Order cannot be canceled in '{order.fulfillment_status}' state"
+        )
+    
+    # Get Printful store
+    try:
+        store = await printful_client.get_printful_store_async(db)
+        
+        # Attempt to cancel the order in Printful
+        cancel_result = await printful_client.cancel_printful_order_async(
+            order_id=order.printful_order_id,
+            store=store
+        )
+        
+        # Update order status
+        order.status = "canceled"
+        order.fulfillment_status = "canceled"
+        order.updated_at = datetime.datetime.now()
+        
+        await db.commit()
+        await db.refresh(order)
+        
+        return order
+    except Exception as e:
+        # Provide detailed error message
+        error_message = str(e)
+        
+        # Handle specific error cases from Printful
+        if "cannot be canceled" in error_message.lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Order cannot be canceled because fulfillment has already begun"
+            )
+        
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to cancel order in Printful: {error_message}"
+        ) 

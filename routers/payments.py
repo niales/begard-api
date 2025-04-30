@@ -6,6 +6,7 @@ import json
 import stripe
 from stripe.error import StripeError
 from datetime import datetime
+import os
 
 from db import get_db, User, Order, OrderItem, PaymentMethod, StripeSettings
 from schemas.users import PaymentMethodCreate, PaymentMethodRead, PaymentMethodUpdate
@@ -222,54 +223,79 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
         # Get the cheapest shipping method
         shipping_method = min(shipping_rates, key=lambda x: float(x.get('rate', '999999')))
         
-        # Create order in Printful
-        printful_order = await printful_client.create_printful_order_async(
-            recipient=recipient,
-            items=printful_items,
-            shipping_method=shipping_method.get('id'),
-            store=store,
-            external_id=str(order.id)
-        )
+        # Check the environment
+        environment = os.getenv("ENVIRONMENT", "dev").lower()
         
-        # Save Printful order ID
-        order.printful_order_id = printful_order.get('id')
-        order.fulfillment_status = 'draft'
-        order.shipping_cost = int(float(shipping_method.get('rate', '0')) * 100)  # Convert to cents
-        
-        # Save Printful item IDs
-        printful_items_data = printful_order.get('items', [])
-        for i, item in enumerate(order_items):
-            if i < len(printful_items_data):
-                item.printful_item_id = printful_items_data[i].get('id')
-        
-        await db.commit()
-        
-        # Confirm the order in Printful
-        confirmed_order = await printful_client.confirm_printful_order_async(
-            order_id=order.printful_order_id,
-            store=store
-        )
-        
-        # Update fulfillment status
-        order.fulfillment_status = 'pending'
-        order.status = 'processing'
-        
-        # Update tracking info if available
-        shipment = confirmed_order.get('shipment')
-        if shipment:
-            order.tracking_number = shipment.get('tracking_number')
-            order.shipping_carrier = shipment.get('carrier')
+        # If we need to create a new Printful order
+        if not order.printful_order_id:
+            # Create external_id with appropriate prefix for test orders
+            external_id = f"order_{order.id}"
+            if environment != "prod":
+                external_id = f"TEST_{external_id}"
+                
+            # Create packing slip with test notice for non-production orders
+            packing_slip = None
+            if environment != "prod":
+                packing_slip = {
+                    "message": "*** TEST ORDER - DO NOT PROCESS - TEST ORDER ***"
+                }
             
-            # Parse estimated delivery date if available
-            delivery_date_str = shipment.get('estimated_delivery_date')
-            if delivery_date_str:
-                try:
-                    order.estimated_delivery_date = datetime.strptime(
-                        delivery_date_str, 
-                        "%Y-%m-%d"
-                    )
-                except:
-                    pass
+            printful_order = await printful_client.create_printful_order_async(
+                recipient=recipient,
+                items=printful_items,
+                shipping_method=shipping_method.get('id'),
+                store=store,
+                external_id=external_id,
+                packing_slip=packing_slip
+            )
+            
+            # Save Printful order ID
+            order.printful_order_id = printful_order.get('id')
+            order.fulfillment_status = 'draft'
+            order.shipping_cost = int(float(shipping_method.get('rate', '0')) * 100)  # Convert to cents
+            
+            # Save Printful item IDs
+            printful_items_data = printful_order.get('items', [])
+            for i, item in enumerate(order_items):
+                if i < len(printful_items_data):
+                    item.printful_item_id = printful_items_data[i].get('id')
+            
+            await db.commit()
+        
+        # Check environment and only confirm the order in production
+        if environment == "prod":
+            # Confirm the order in Printful
+            confirmed_order = await printful_client.confirm_printful_order_async(
+                order_id=order.printful_order_id,
+                store=store
+            )
+            
+            # Update fulfillment status
+            order.fulfillment_status = 'pending'
+            order.status = 'processing'
+            
+            # Update tracking info if available
+            shipment = confirmed_order.get('shipment')
+            if shipment:
+                order.tracking_number = shipment.get('tracking_number')
+                order.shipping_carrier = shipment.get('carrier')
+                
+                # Parse estimated delivery date if available
+                delivery_date_str = shipment.get('estimated_delivery_date')
+                if delivery_date_str:
+                    try:
+                        order.estimated_delivery_date = datetime.strptime(
+                            delivery_date_str, 
+                            "%Y-%m-%d"
+                        )
+                    except:
+                        pass
+        else:
+            # In non-production environments, keep as draft
+            order.fulfillment_status = 'draft'
+            order.status = 'draft'
+            # Log that we're in dev mode and not confirming
+            print(f"Development environment detected: Order {order.id} with Printful ID {order.printful_order_id} kept as draft")
         
         await db.commit()
     except Exception as e:
