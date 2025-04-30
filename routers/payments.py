@@ -14,6 +14,7 @@ from schemas.users import PaymentIntentCreate, PaymentIntentResponse, WebhookEve
 from auth import current_active_user, current_superuser
 import stripe_client
 import printful_client
+from utils.logging import log_webhook_event, log_error, APICallTimer
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 
@@ -115,40 +116,103 @@ async def handle_stripe_webhook(
     """
     Handle Stripe webhook events
     """
-    # Get Stripe settings
-    stmt = select(StripeSettings)
-    result = await db.execute(stmt)
-    settings = result.scalars().first()
+    # Get webhook secret from environment variable
+    webhook_secret = stripe_client.STRIPE_WEBHOOK_SECRET
     
-    if not settings or not settings.webhook_secret:
+    if not webhook_secret:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Stripe webhook secret not configured"
+            detail="STRIPE_WEBHOOK_SECRET environment variable not set"
         )
     
     # Get the webhook payload
     payload = await request.body()
+    payload_str = payload.decode('utf-8')
     
-    # Verify the webhook signature
     try:
+        # Verify the webhook signature
         event = stripe_client.construct_event_from_webhook(
-            payload=payload.decode('utf-8'),
+            payload=payload_str,
             sig_header=stripe_signature,
-            webhook_secret=settings.webhook_secret
+            webhook_secret=webhook_secret
         )
+        
+        # Extract order ID if available in metadata
+        related_order_id = None
+        if 'data' in event and 'object' in event['data'] and 'metadata' in event['data']['object']:
+            metadata = event['data']['object'].get('metadata', {})
+            if 'order_id' in metadata:
+                related_order_id = int(metadata['order_id'])
+        
+        # Extract user ID if available in metadata
+        related_user_id = None
+        if 'data' in event and 'object' in event['data'] and 'metadata' in event['data']['object']:
+            metadata = event['data']['object'].get('metadata', {})
+            if 'user_id' in metadata:
+                related_user_id = int(metadata['user_id'])
+        
+        # Log the webhook event
+        await log_webhook_event(
+            db=db,
+            service="stripe",
+            event_type=event['type'],
+            payload=event,
+            headers={"stripe-signature": "REDACTED"},  # Don't log the actual signature
+            related_order_id=related_order_id,
+            related_user_id=related_user_id,
+            processed=True
+        )
+        
+        # Handle the event
+        if event['type'] == 'payment_intent.succeeded':
+            await handle_payment_succeeded(event['data']['object'], db)
+        elif event['type'] == 'payment_intent.payment_failed':
+            await handle_payment_failed(event['data']['object'], db)
+        
+        return {"status": "success"}
     except Exception as e:
+        # Log the error
+        await log_error(
+            db=db,
+            module="payments",
+            function="handle_stripe_webhook",
+            message=f"Error processing Stripe webhook: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        
+        # Try to log the webhook
+        try:
+            # Try to parse the payload as JSON
+            payload_json = json.loads(payload_str)
+            event_type = payload_json.get("type", "unknown")
+            
+            await log_webhook_event(
+                db=db,
+                service="stripe",
+                event_type=event_type,
+                payload=payload_json,
+                headers={"stripe-signature": "REDACTED"},
+                processed=False,
+                error_message=str(e)
+            )
+        except:
+            # If we can't parse the payload, log a simplified version
+            await log_webhook_event(
+                db=db,
+                service="stripe",
+                event_type="unknown", 
+                payload={"raw": payload_str[:1000]},  # Include first 1000 chars only
+                headers={"stripe-signature": "REDACTED"},
+                processed=False,
+                error_message=f"Failed to process webhook and couldn't parse payload: {str(e)}"
+            )
+        
+        # Re-raise to return appropriate HTTP status
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid webhook signature: {str(e)}"
+            detail=f"Webhook error: {str(e)}"
         )
-    
-    # Handle the event
-    if event['type'] == 'payment_intent.succeeded':
-        await handle_payment_succeeded(event['data']['object'], db)
-    elif event['type'] == 'payment_intent.payment_failed':
-        await handle_payment_failed(event['data']['object'], db)
-    
-    return {"status": "success"}
 
 async def handle_payment_succeeded(payment_intent, db: AsyncSession):
     """
@@ -334,15 +398,13 @@ async def create_payment_method(
     """
     Save a payment method for a user
     """
-    # Get Stripe settings
-    stmt = select(StripeSettings)
-    result = await db.execute(stmt)
-    settings = result.scalars().first()
+    # Get Stripe API key from environment variable
+    stripe_secret_key = stripe_client.STRIPE_SECRET_KEY
     
-    if not settings:
+    if not stripe_secret_key:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Stripe settings not configured"
+            detail="STRIPE_SECRET_KEY environment variable not set"
         )
     
     # Ensure user has a Stripe customer ID
@@ -367,7 +429,7 @@ async def create_payment_method(
             )
     
     # Initialize Stripe with API key
-    stripe.api_key = settings.secret_key
+    stripe.api_key = stripe_secret_key
     
     try:
         # Attach payment method to customer
@@ -466,14 +528,12 @@ async def delete_payment_method(
             detail="Payment method not found"
         )
     
-    # Get Stripe settings
-    stmt = select(StripeSettings)
-    result = await db.execute(stmt)
-    settings = result.scalars().first()
+    # Get Stripe API key from environment variable
+    stripe_secret_key = stripe_client.STRIPE_SECRET_KEY
     
-    if settings:
+    if stripe_secret_key:
         # Initialize Stripe with API key
-        stripe.api_key = settings.secret_key
+        stripe.api_key = stripe_secret_key
         
         try:
             # Detach payment method from customer

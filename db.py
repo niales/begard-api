@@ -213,6 +213,50 @@ class ThemeSettings(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+class APILog(Base):
+    __tablename__ = "api_logs"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    timestamp = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    service = Column(String(50), nullable=False, index=True)  # 'printful' or 'stripe'
+    endpoint = Column(String(255), nullable=False)
+    method = Column(String(10), nullable=False)  # GET, POST, PUT, DELETE
+    request_data = Column(JSON, nullable=True)
+    response_data = Column(JSON, nullable=True)
+    status_code = Column(Integer, nullable=True)
+    execution_time_ms = Column(Integer, nullable=True)
+    success = Column(Boolean, nullable=False, index=True)
+    error_message = Column(Text, nullable=True)
+    related_order_id = Column(Integer, nullable=True, index=True)
+    related_user_id = Column(Integer, nullable=True)
+
+class WebhookLog(Base):
+    __tablename__ = "webhook_logs"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    timestamp = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    service = Column(String(50), nullable=False, index=True)  # 'printful' or 'stripe'
+    event_type = Column(String(100), nullable=False, index=True)
+    payload = Column(JSON, nullable=True)
+    headers = Column(JSON, nullable=True)
+    processed = Column(Boolean, nullable=False, default=True, index=True)
+    error_message = Column(Text, nullable=True)
+    related_order_id = Column(Integer, nullable=True, index=True)
+    related_user_id = Column(Integer, nullable=True)
+
+class ErrorLog(Base):
+    __tablename__ = "error_logs"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    timestamp = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    module = Column(String(100), nullable=False)
+    function = Column(String(100), nullable=False)
+    level = Column(String(20), nullable=False, index=True)  # ERROR, WARNING, INFO, etc.
+    message = Column(Text, nullable=False)
+    stack_trace = Column(Text, nullable=True)
+    related_order_id = Column(Integer, nullable=True, index=True)
+    related_user_id = Column(Integer, nullable=True)
+
 # Dependency to get the async DB session
 async def get_db():
     async with async_session_maker() as session:

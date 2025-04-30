@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from db import PrintfulStore
 from models import Product, ProductDetailResponse
+from utils.logging import APICallTimer, log_error
 
 # In-memory cache for PrintfulStore data
 _printful_store_cache = {
@@ -45,16 +46,34 @@ async def get_printful_store_async(db: AsyncSession) -> PrintfulStore:
     ):
         return _printful_store_cache['data']
     
-    stmt = select(PrintfulStore)
-    result = await db.execute(stmt)
-    store = result.scalars().first()
-    
-    if not store:
-        raise ValueError("Printful store not found in database")
-    
-    _printful_store_cache['data'] = store
-    _printful_store_cache['timestamp'] = now
-    return store
+    try:
+        stmt = select(PrintfulStore)
+        result = await db.execute(stmt)
+        store = result.scalars().first()
+        
+        if not store:
+            await log_error(
+                db=db,
+                module="printful_client",
+                function="get_printful_store_async",
+                message="Printful store not found in database",
+                level="ERROR"
+            )
+            raise ValueError("Printful store not found in database")
+        
+        _printful_store_cache['data'] = store
+        _printful_store_cache['timestamp'] = now
+        return store
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_client",
+            function="get_printful_store_async",
+            message=f"Error getting Printful store: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        raise
 
 def fetch_printful_products(store: PrintfulStore) -> List[Dict]:
     """Fetch products from Printful API (SYNC version)"""
@@ -70,7 +89,7 @@ def fetch_printful_products(store: PrintfulStore) -> List[Dict]:
     data = response.json()
     return data.get("result", [])
 
-async def fetch_printful_products_async(store: PrintfulStore) -> List[Dict]:
+async def fetch_printful_products_async(store: PrintfulStore, db: AsyncSession) -> List[Dict]:
     """Fetch products from Printful API (ASYNC version)"""
     api_key = store.token
     headers = {
@@ -78,13 +97,53 @@ async def fetch_printful_products_async(store: PrintfulStore) -> List[Dict]:
         "X-PF-Store-Id": store.store_id
     }
     
-    async with httpx.AsyncClient() as client:
-        response = await client.get("https://api.printful.com/store/products", headers=headers)
-        if response.status_code != 200:
-            raise ValueError(f"Failed to fetch products from Printful: {response.text}")
-        
-        data = response.json()
-        return data.get("result", [])
+    # Define the request data for logging
+    request_data = {
+        "headers": {
+            "Authorization": "Bearer ***REDACTED***",  # Don't log actual token
+            "X-PF-Store-Id": store.store_id
+        }
+    }
+    
+    async with APICallTimer(
+        db=db,
+        service="printful",
+        endpoint="/store/products",
+        method="GET",
+        request_data=request_data
+    ) as timer:
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get("https://api.printful.com/store/products", headers=headers)
+                timer.status_code = response.status_code
+                
+                # Save response data for logging
+                timer.response_data = {"status_code": response.status_code}
+                
+                if response.status_code != 200:
+                    error_message = f"Failed to fetch products from Printful: {response.text}"
+                    timer.error_message = error_message
+                    timer.success = False
+                    raise ValueError(error_message)
+                
+                data = response.json()
+                # Don't log the full response as it might be very large
+                timer.response_data["result_count"] = len(data.get("result", []))
+                
+                return data.get("result", [])
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            
+            await log_error(
+                db=db,
+                module="printful_client",
+                function="fetch_printful_products_async",
+                message=f"Error fetching products from Printful: {str(e)}",
+                level="ERROR",
+                exception=e
+            )
+            raise
 
 def fetch_printful_product_detail(product_id: int, store: PrintfulStore) -> Dict:
     """Fetch product detail from Printful API (SYNC version)"""
@@ -100,7 +159,7 @@ def fetch_printful_product_detail(product_id: int, store: PrintfulStore) -> Dict
     data = response.json()
     return data.get("result", {})
 
-async def fetch_printful_product_detail_async(product_id: int, store: PrintfulStore) -> Dict:
+async def fetch_printful_product_detail_async(product_id: int, store: PrintfulStore, db: AsyncSession = None) -> Dict:
     """Fetch product detail from Printful API (ASYNC version)"""
     api_key = store.token
     headers = {
@@ -108,13 +167,65 @@ async def fetch_printful_product_detail_async(product_id: int, store: PrintfulSt
         "X-PF-Store-Id": store.store_id
     }
     
-    async with httpx.AsyncClient() as client:
-        response = await client.get(f"https://api.printful.com/store/products/{product_id}", headers=headers)
-        if response.status_code != 200:
-            raise ValueError(f"Failed to fetch product detail from Printful: {response.text}")
-        
-        data = response.json()
-        return data.get("result", {})
+    # If no db session is provided, we can't log
+    if db is None:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(f"https://api.printful.com/store/products/{product_id}", headers=headers)
+            if response.status_code != 200:
+                raise ValueError(f"Failed to fetch product detail from Printful: {response.text}")
+            
+            data = response.json()
+            return data.get("result", {})
+    
+    # With db session, log the API call
+    request_data = {
+        "headers": {
+            "Authorization": "Bearer ***REDACTED***",  # Don't log actual token
+            "X-PF-Store-Id": store.store_id
+        },
+        "product_id": product_id
+    }
+    
+    async with APICallTimer(
+        db=db,
+        service="printful",
+        endpoint=f"/store/products/{product_id}",
+        method="GET",
+        request_data=request_data
+    ) as timer:
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(f"https://api.printful.com/store/products/{product_id}", headers=headers)
+                timer.status_code = response.status_code
+                
+                # Save response data for logging
+                timer.response_data = {"status_code": response.status_code}
+                
+                if response.status_code != 200:
+                    error_message = f"Failed to fetch product detail from Printful: {response.text}"
+                    timer.error_message = error_message
+                    timer.success = False
+                    raise ValueError(error_message)
+                
+                data = response.json()
+                # Don't log the full response as it might be very large
+                if "result" in data:
+                    timer.response_data["has_result"] = True
+                
+                return data.get("result", {})
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            
+            await log_error(
+                db=db,
+                module="printful_client",
+                function="fetch_printful_product_detail_async",
+                message=f"Error fetching product detail from Printful: {str(e)}",
+                level="ERROR",
+                exception=e
+            )
+            raise
 
 def convert_printful_products_to_models(printful_data: List[Dict]) -> List[Product]:
     """Convert Printful product data to Product models"""
@@ -171,32 +282,11 @@ def convert_printful_product_detail_to_model(printful_data: Dict) -> ProductDeta
 async def fetch_shipping_rates_async(
     recipient: Dict[str, Any],
     items: List[Dict[str, Any]],
-    store: PrintfulStore
+    store: PrintfulStore,
+    db: AsyncSession = None,
+    related_order_id: Optional[int] = None
 ) -> List[Dict]:
-    """
-    Fetch shipping rates from Printful API
-    
-    recipient format:
-    {
-        "name": "John Doe",
-        "address1": "123 Main St",
-        "address2": "Apt 4B",
-        "city": "New York",
-        "state_code": "NY",
-        "country_code": "US",
-        "zip": "10001",
-        "phone": "123-456-7890",
-        "email": "john@example.com"
-    }
-    
-    items format:
-    [
-        {
-            "variant_id": 1234,
-            "quantity": 1
-        }
-    ]
-    """
+    """Fetch shipping rates from Printful API"""
     api_key = store.token
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -210,44 +300,91 @@ async def fetch_shipping_rates_async(
         "items": items
     }
     
-    async with httpx.AsyncClient() as client:
-        response = await client.post(
-            "https://api.printful.com/shipping/rates", 
-            headers=headers, 
-            json=payload
-        )
-        
-        if response.status_code != 200:
-            raise ValueError(f"Failed to fetch shipping rates from Printful: {response.text}")
-        
-        data = response.json()
-        return data.get("result", [])
+    # If no db session is provided, we can't log
+    if db is None:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                "https://api.printful.com/shipping/rates", 
+                headers=headers, 
+                json=payload
+            )
+            
+            if response.status_code != 200:
+                raise ValueError(f"Failed to fetch shipping rates from Printful: {response.text}")
+            
+            data = response.json()
+            return data.get("result", [])
+    
+    # With db session, log the API call
+    request_data = {
+        "headers": {
+            "Authorization": "Bearer ***REDACTED***",  # Don't log actual token
+            "X-PF-Store-Id": store.store_id
+        },
+        "payload": payload
+    }
+    
+    async with APICallTimer(
+        db=db,
+        service="printful",
+        endpoint="/shipping/rates",
+        method="POST",
+        request_data=request_data,
+        related_order_id=related_order_id
+    ) as timer:
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    "https://api.printful.com/shipping/rates", 
+                    headers=headers, 
+                    json=payload
+                )
+                
+                timer.status_code = response.status_code
+                
+                # Save response data for logging
+                timer.response_data = {"status_code": response.status_code}
+                
+                if response.status_code != 200:
+                    error_message = f"Failed to fetch shipping rates from Printful: {response.text}"
+                    timer.error_message = error_message
+                    timer.success = False
+                    raise ValueError(error_message)
+                
+                data = response.json()
+                # Include a summary of the shipping rates
+                if "result" in data:
+                    timer.response_data["rates_count"] = len(data["result"])
+                
+                return data.get("result", [])
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            
+            await log_error(
+                db=db,
+                module="printful_client",
+                function="fetch_shipping_rates_async",
+                message=f"Error fetching shipping rates from Printful: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=related_order_id
+            )
+            raise
 
 async def create_printful_order_async(
     recipient: Dict[str, Any],
     items: List[Dict[str, Any]],
     shipping_method: int,  # Shipping method ID from shipping rates
     store: PrintfulStore,
+    db: AsyncSession = None,
+    related_order_id: Optional[int] = None,
     retail_costs: Optional[Dict[str, Any]] = None,  # Optional retail costs for items
     gift: Optional[Dict[str, Any]] = None,  # Optional gift message
     packing_slip: Optional[Dict[str, Any]] = None,  # Optional packing slip
     external_id: Optional[str] = None  # Optional external order ID
 ) -> Dict:
-    """
-    Create an order in Printful API
-    
-    recipient format is same as fetch_shipping_rates_async
-    
-    items format:
-    [
-        {
-            "variant_id": 1234,
-            "quantity": 1,
-            "retail_price": "29.99",  # Optional
-            "name": "T-shirt"  # Optional
-        }
-    ]
-    """
+    """Create an order in Printful API"""
     api_key = store.token
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -275,26 +412,85 @@ async def create_printful_order_async(
     if external_id:
         payload["external_id"] = external_id
     
-    async with httpx.AsyncClient() as client:
-        response = await client.post(
-            "https://api.printful.com/orders", 
-            headers=headers, 
-            json=payload
-        )
-        
-        if response.status_code not in (200, 201):
-            raise ValueError(f"Failed to create order in Printful: {response.text}")
-        
-        data = response.json()
-        return data.get("result", {})
+    # If no db session is provided, we can't log
+    if db is None:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                "https://api.printful.com/orders", 
+                headers=headers, 
+                json=payload
+            )
+            
+            if response.status_code not in (200, 201):
+                raise ValueError(f"Failed to create order in Printful: {response.text}")
+            
+            data = response.json()
+            return data.get("result", {})
+    
+    # With db session, log the API call
+    request_data = {
+        "headers": {
+            "Authorization": "Bearer ***REDACTED***",  # Don't log actual token
+            "X-PF-Store-Id": store.store_id
+        },
+        "payload": payload
+    }
+    
+    async with APICallTimer(
+        db=db,
+        service="printful",
+        endpoint="/orders",
+        method="POST",
+        request_data=request_data,
+        related_order_id=related_order_id
+    ) as timer:
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    "https://api.printful.com/orders", 
+                    headers=headers, 
+                    json=payload
+                )
+                
+                timer.status_code = response.status_code
+                
+                # Save response data for logging
+                response_json = response.json() if response.status_code in (200, 201) else {"error": response.text}
+                timer.response_data = {
+                    "status_code": response.status_code,
+                    "response": response_json
+                }
+                
+                if response.status_code not in (200, 201):
+                    error_message = f"Failed to create order in Printful: {response.text}"
+                    timer.error_message = error_message
+                    timer.success = False
+                    raise ValueError(error_message)
+                
+                data = response.json()
+                return data.get("result", {})
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            
+            await log_error(
+                db=db,
+                module="printful_client",
+                function="create_printful_order_async",
+                message=f"Error creating order in Printful: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=related_order_id
+            )
+            raise
 
 async def confirm_printful_order_async(
     order_id: str,
-    store: PrintfulStore
+    store: PrintfulStore,
+    db: AsyncSession = None,
+    related_order_id: Optional[int] = None
 ) -> Dict:
-    """
-    Confirm (submit for fulfillment) an order in Printful API
-    """
+    """Confirm (submit for fulfillment) an order in Printful API"""
     api_key = store.token
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -302,67 +498,241 @@ async def confirm_printful_order_async(
         "Content-Type": "application/json"
     }
     
-    async with httpx.AsyncClient() as client:
-        response = await client.post(
-            f"https://api.printful.com/orders/{order_id}/confirm", 
-            headers=headers
-        )
-        
-        if response.status_code != 200:
-            raise ValueError(f"Failed to confirm order in Printful: {response.text}")
-        
-        data = response.json()
-        return data.get("result", {})
+    # If no db session is provided, we can't log
+    if db is None:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"https://api.printful.com/orders/{order_id}/confirm", 
+                headers=headers
+            )
+            
+            if response.status_code != 200:
+                raise ValueError(f"Failed to confirm order in Printful: {response.text}")
+            
+            data = response.json()
+            return data.get("result", {})
+    
+    # With db session, log the API call
+    request_data = {
+        "headers": {
+            "Authorization": "Bearer ***REDACTED***",  # Don't log actual token
+            "X-PF-Store-Id": store.store_id
+        },
+        "order_id": order_id
+    }
+    
+    async with APICallTimer(
+        db=db,
+        service="printful",
+        endpoint=f"/orders/{order_id}/confirm",
+        method="POST",
+        request_data=request_data,
+        related_order_id=related_order_id
+    ) as timer:
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    f"https://api.printful.com/orders/{order_id}/confirm", 
+                    headers=headers
+                )
+                
+                timer.status_code = response.status_code
+                
+                # Save response data for logging
+                response_json = response.json() if response.status_code == 200 else {"error": response.text}
+                timer.response_data = {
+                    "status_code": response.status_code,
+                    "response": response_json
+                }
+                
+                if response.status_code != 200:
+                    error_message = f"Failed to confirm order in Printful: {response.text}"
+                    timer.error_message = error_message
+                    timer.success = False
+                    raise ValueError(error_message)
+                
+                data = response.json()
+                return data.get("result", {})
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            
+            await log_error(
+                db=db,
+                module="printful_client",
+                function="confirm_printful_order_async",
+                message=f"Error confirming order in Printful: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=related_order_id
+            )
+            raise
 
 async def cancel_printful_order_async(
     order_id: str,
-    store: PrintfulStore
+    store: PrintfulStore,
+    db: AsyncSession = None,
+    related_order_id: Optional[int] = None
 ) -> Dict:
-    """
-    Cancel an order in Printful API
-    """
+    """Cancel an order in Printful API"""
     api_key = store.token
     headers = {
         "Authorization": f"Bearer {api_key}",
         "X-PF-Store-Id": store.store_id
     }
     
-    async with httpx.AsyncClient() as client:
-        response = await client.delete(
-            f"https://api.printful.com/orders/{order_id}", 
-            headers=headers
-        )
-        
-        if response.status_code != 200:
-            raise ValueError(f"Failed to cancel order in Printful: {response.text}")
-        
-        data = response.json()
-        return data.get("result", {})
+    # If no db session is provided, we can't log
+    if db is None:
+        async with httpx.AsyncClient() as client:
+            response = await client.delete(
+                f"https://api.printful.com/orders/{order_id}", 
+                headers=headers
+            )
+            
+            if response.status_code != 200:
+                raise ValueError(f"Failed to cancel order in Printful: {response.text}")
+            
+            data = response.json()
+            return data.get("result", {})
+    
+    # With db session, log the API call
+    request_data = {
+        "headers": {
+            "Authorization": "Bearer ***REDACTED***",  # Don't log actual token
+            "X-PF-Store-Id": store.store_id
+        },
+        "order_id": order_id
+    }
+    
+    async with APICallTimer(
+        db=db,
+        service="printful",
+        endpoint=f"/orders/{order_id}",
+        method="DELETE",
+        request_data=request_data,
+        related_order_id=related_order_id
+    ) as timer:
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.delete(
+                    f"https://api.printful.com/orders/{order_id}", 
+                    headers=headers
+                )
+                
+                timer.status_code = response.status_code
+                
+                # Save response data for logging
+                response_json = response.json() if response.status_code == 200 else {"error": response.text}
+                timer.response_data = {
+                    "status_code": response.status_code,
+                    "response": response_json
+                }
+                
+                if response.status_code != 200:
+                    error_message = f"Failed to cancel order in Printful: {response.text}"
+                    timer.error_message = error_message
+                    timer.success = False
+                    raise ValueError(error_message)
+                
+                data = response.json()
+                return data.get("result", {})
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            
+            await log_error(
+                db=db,
+                module="printful_client",
+                function="cancel_printful_order_async",
+                message=f"Error canceling order in Printful: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=related_order_id
+            )
+            raise
 
 async def get_printful_order_async(
     order_id: str,
-    store: PrintfulStore
+    store: PrintfulStore,
+    db: AsyncSession = None,
+    related_order_id: Optional[int] = None
 ) -> Dict:
-    """
-    Get order details from Printful API
-    """
+    """Get order details from Printful API"""
     api_key = store.token
     headers = {
         "Authorization": f"Bearer {api_key}",
         "X-PF-Store-Id": store.store_id
     }
     
-    async with httpx.AsyncClient() as client:
-        response = await client.get(
-            f"https://api.printful.com/orders/{order_id}", 
-            headers=headers
-        )
-        
-        if response.status_code != 200:
-            raise ValueError(f"Failed to get order from Printful: {response.text}")
-        
-        data = response.json()
-        return data.get("result", {})
+    # If no db session is provided, we can't log
+    if db is None:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                f"https://api.printful.com/orders/{order_id}", 
+                headers=headers
+            )
+            
+            if response.status_code != 200:
+                raise ValueError(f"Failed to get order from Printful: {response.text}")
+            
+            data = response.json()
+            return data.get("result", {})
+    
+    # With db session, log the API call
+    request_data = {
+        "headers": {
+            "Authorization": "Bearer ***REDACTED***",  # Don't log actual token
+            "X-PF-Store-Id": store.store_id
+        },
+        "order_id": order_id
+    }
+    
+    async with APICallTimer(
+        db=db,
+        service="printful",
+        endpoint=f"/orders/{order_id}",
+        method="GET",
+        request_data=request_data,
+        related_order_id=related_order_id
+    ) as timer:
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"https://api.printful.com/orders/{order_id}", 
+                    headers=headers
+                )
+                
+                timer.status_code = response.status_code
+                
+                # Save response data for logging
+                timer.response_data = {"status_code": response.status_code}
+                
+                if response.status_code != 200:
+                    error_message = f"Failed to get order from Printful: {response.text}"
+                    timer.error_message = error_message
+                    timer.success = False
+                    raise ValueError(error_message)
+                
+                data = response.json()
+                # Don't log full response, just a summary
+                if "result" in data:
+                    timer.response_data["has_result"] = True
+                
+                return data.get("result", {})
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            
+            await log_error(
+                db=db,
+                module="printful_client",
+                function="get_printful_order_async",
+                message=f"Error getting order from Printful: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=related_order_id
+            )
+            raise
 
 def parse_printful_address(address_text: str) -> Dict[str, str]:
     """
