@@ -200,6 +200,7 @@ class EnrichedProduct(Base):
     source = Column(String(32), nullable=False, default='printful')  # Source of the product
     audience = Column(String(64), nullable=True)  # e.g., 'men', 'women', 'kids', 'unisex'
     category = Column(String(64), nullable=True)  # e.g., 't-shirts', 'hoodies', 'accessories'
+    description = Column(Text, nullable=True)  # Rich text description with formatting
     featured = Column(Boolean, nullable=False, default=False)  # Flag for featured products
     begard_approved = Column(Boolean, nullable=False, default=False)  # Flag for begard approved products
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)

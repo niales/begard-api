@@ -38,6 +38,7 @@ class ProductEnrichment(BaseModel):
     category: Optional[str] = None
     featured: Optional[bool] = None
     begard_approved: Optional[bool] = None
+    description: Optional[str] = None
 
 @router.put("/admin/enrich-product", response_model=dict)
 async def enrich_product(
@@ -66,6 +67,8 @@ async def enrich_product(
             existing.featured = enrichment.featured
         if enrichment.begard_approved is not None:
             existing.begard_approved = enrichment.begard_approved
+        if enrichment.description is not None:
+            existing.description = enrichment.description
         await db.commit()
         
         # Clear cache to ensure updated data is returned on next request
@@ -85,6 +88,7 @@ async def enrich_product(
         source=enrichment.source.value,
         audience=enrichment.audience,
         category=enrichment.category,
+        description=enrichment.description,
         featured=enrichment.featured if enrichment.featured is not None else False,
         begard_approved=enrichment.begard_approved if enrichment.begard_approved is not None else False
     )
@@ -246,4 +250,34 @@ async def delete_theme(
     await db.delete(theme_to_delete)
     await db.commit()
     
-    return {"message": f"Theme '{theme_to_delete.name}' deleted successfully"} 
+    return {"message": f"Theme '{theme_to_delete.name}' deleted successfully"}
+
+@router.get("/admin/enrich-product/{product_id}", response_model=ProductEnrichment)
+async def get_product_enrichment(
+    product_id: str,
+    source: ProductSource = ProductSource.printful,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser)
+):
+    """Get enrichment data for a product"""
+    # Look up the product in our database
+    stmt = select(EnrichedProduct).where(
+        EnrichedProduct.product_id == product_id,
+        EnrichedProduct.source == source.value
+    )
+    result = await db.execute(stmt)
+    enriched_product = result.scalar_one_or_none()
+    
+    if not enriched_product:
+        raise HTTPException(status_code=404, detail="Product enrichment not found")
+    
+    # Convert to Pydantic model
+    return ProductEnrichment(
+        product_id=enriched_product.product_id,
+        source=enriched_product.source,
+        audience=enriched_product.audience,
+        category=enriched_product.category,
+        description=enriched_product.description,
+        featured=enriched_product.featured,
+        begard_approved=enriched_product.begard_approved
+    ) 

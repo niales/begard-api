@@ -76,6 +76,7 @@ async def enrich_product_detail_from_db(product_detail: ProductDetailResponse, d
             product_detail.category = enriched_product.category
             product_detail.featured = enriched_product.featured
             product_detail.begard_approved = enriched_product.begard_approved
+            product_detail.custom_description = enriched_product.description
     
     return product_detail
 

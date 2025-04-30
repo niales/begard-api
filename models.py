@@ -14,6 +14,7 @@ class Product(BaseModel):
     category: Optional[str] = None
     featured: Optional[bool] = None
     begard_approved: Optional[bool] = None
+    custom_description: Optional[str] = None
 
 class ProductsResponse(BaseModel):
     products: List[Product]
@@ -90,6 +91,7 @@ class ProductDetailResponse(BaseModel):
     category: Optional[str] = None
     featured: Optional[bool] = None
     begard_approved: Optional[bool] = None
+    custom_description: Optional[str] = None
 
 class ThemeResponse(BaseModel):
     id: int
