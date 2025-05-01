@@ -116,25 +116,20 @@ async def fetch_printful_products_async(store: PrintfulStore, db: AsyncSession) 
             async with httpx.AsyncClient() as client:
                 response = await client.get("https://api.printful.com/store/products", headers=headers)
                 timer.status_code = response.status_code
-                
                 # Save response data for logging
                 timer.response_data = {"status_code": response.status_code}
-                
                 if response.status_code != 200:
                     error_message = f"Failed to fetch products from Printful: {response.text}"
                     timer.error_message = error_message
                     timer.success = False
                     raise ValueError(error_message)
-                
                 data = response.json()
                 # Don't log the full response as it might be very large
                 timer.response_data["result_count"] = len(data.get("result", []))
-                
                 return data.get("result", [])
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="printful_client",
@@ -173,7 +168,6 @@ async def fetch_printful_product_detail_async(product_id: int, store: PrintfulSt
             response = await client.get(f"https://api.printful.com/store/products/{product_id}", headers=headers)
             if response.status_code != 200:
                 raise ValueError(f"Failed to fetch product detail from Printful: {response.text}")
-            
             data = response.json()
             return data.get("result", {})
     
@@ -197,26 +191,21 @@ async def fetch_printful_product_detail_async(product_id: int, store: PrintfulSt
             async with httpx.AsyncClient() as client:
                 response = await client.get(f"https://api.printful.com/store/products/{product_id}", headers=headers)
                 timer.status_code = response.status_code
-                
                 # Save response data for logging
                 timer.response_data = {"status_code": response.status_code}
-                
                 if response.status_code != 200:
                     error_message = f"Failed to fetch product detail from Printful: {response.text}"
                     timer.error_message = error_message
                     timer.success = False
                     raise ValueError(error_message)
-                
                 data = response.json()
                 # Don't log the full response as it might be very large
                 if "result" in data:
                     timer.response_data["has_result"] = True
-                
                 return data.get("result", {})
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="printful_client",
@@ -297,7 +286,9 @@ async def fetch_shipping_rates_async(
     # Prepare payload
     payload = {
         "recipient": recipient,
-        "items": items
+        "items": items,
+        "currency": "USD",
+        "locale": "en_US"
     }
     
     # If no db session is provided, we can't log
@@ -308,10 +299,8 @@ async def fetch_shipping_rates_async(
                 headers=headers, 
                 json=payload
             )
-            
             if response.status_code != 200:
                 raise ValueError(f"Failed to fetch shipping rates from Printful: {response.text}")
-            
             data = response.json()
             return data.get("result", [])
     
@@ -339,28 +328,22 @@ async def fetch_shipping_rates_async(
                     headers=headers, 
                     json=payload
                 )
-                
                 timer.status_code = response.status_code
-                
                 # Save response data for logging
                 timer.response_data = {"status_code": response.status_code}
-                
                 if response.status_code != 200:
                     error_message = f"Failed to fetch shipping rates from Printful: {response.text}"
                     timer.error_message = error_message
                     timer.success = False
                     raise ValueError(error_message)
-                
                 data = response.json()
                 # Include a summary of the shipping rates
                 if "result" in data:
                     timer.response_data["rates_count"] = len(data["result"])
-                
                 return data.get("result", [])
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="printful_client",
@@ -402,13 +385,10 @@ async def create_printful_order_async(
     # Add optional fields
     if retail_costs:
         payload["retail_costs"] = retail_costs
-    
     if gift:
         payload["gift"] = gift
-    
     if packing_slip:
         payload["packing_slip"] = packing_slip
-    
     if external_id:
         payload["external_id"] = external_id
     
@@ -420,10 +400,8 @@ async def create_printful_order_async(
                 headers=headers, 
                 json=payload
             )
-            
             if response.status_code not in (200, 201):
                 raise ValueError(f"Failed to create order in Printful: {response.text}")
-            
             data = response.json()
             return data.get("result", {})
     
@@ -451,28 +429,22 @@ async def create_printful_order_async(
                     headers=headers, 
                     json=payload
                 )
-                
                 timer.status_code = response.status_code
-                
-                # Save response data for logging
                 response_json = response.json() if response.status_code in (200, 201) else {"error": response.text}
                 timer.response_data = {
                     "status_code": response.status_code,
                     "response": response_json
                 }
-                
                 if response.status_code not in (200, 201):
                     error_message = f"Failed to create order in Printful: {response.text}"
                     timer.error_message = error_message
                     timer.success = False
                     raise ValueError(error_message)
-                
                 data = response.json()
                 return data.get("result", {})
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="printful_client",
@@ -505,10 +477,8 @@ async def confirm_printful_order_async(
                 f"https://api.printful.com/orders/{order_id}/confirm", 
                 headers=headers
             )
-            
             if response.status_code != 200:
                 raise ValueError(f"Failed to confirm order in Printful: {response.text}")
-            
             data = response.json()
             return data.get("result", {})
     
@@ -535,28 +505,22 @@ async def confirm_printful_order_async(
                     f"https://api.printful.com/orders/{order_id}/confirm", 
                     headers=headers
                 )
-                
                 timer.status_code = response.status_code
-                
-                # Save response data for logging
                 response_json = response.json() if response.status_code == 200 else {"error": response.text}
                 timer.response_data = {
                     "status_code": response.status_code,
                     "response": response_json
                 }
-                
                 if response.status_code != 200:
                     error_message = f"Failed to confirm order in Printful: {response.text}"
                     timer.error_message = error_message
                     timer.success = False
                     raise ValueError(error_message)
-                
                 data = response.json()
                 return data.get("result", {})
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="printful_client",
@@ -588,10 +552,8 @@ async def cancel_printful_order_async(
                 f"https://api.printful.com/orders/{order_id}", 
                 headers=headers
             )
-            
             if response.status_code != 200:
                 raise ValueError(f"Failed to cancel order in Printful: {response.text}")
-            
             data = response.json()
             return data.get("result", {})
     
@@ -618,28 +580,22 @@ async def cancel_printful_order_async(
                     f"https://api.printful.com/orders/{order_id}", 
                     headers=headers
                 )
-                
                 timer.status_code = response.status_code
-                
-                # Save response data for logging
                 response_json = response.json() if response.status_code == 200 else {"error": response.text}
                 timer.response_data = {
                     "status_code": response.status_code,
                     "response": response_json
                 }
-                
                 if response.status_code != 200:
                     error_message = f"Failed to cancel order in Printful: {response.text}"
                     timer.error_message = error_message
                     timer.success = False
                     raise ValueError(error_message)
-                
                 data = response.json()
                 return data.get("result", {})
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="printful_client",
@@ -671,10 +627,8 @@ async def get_printful_order_async(
                 f"https://api.printful.com/orders/{order_id}", 
                 headers=headers
             )
-            
             if response.status_code != 200:
                 raise ValueError(f"Failed to get order from Printful: {response.text}")
-            
             data = response.json()
             return data.get("result", {})
     
@@ -701,28 +655,21 @@ async def get_printful_order_async(
                     f"https://api.printful.com/orders/{order_id}", 
                     headers=headers
                 )
-                
                 timer.status_code = response.status_code
-                
-                # Save response data for logging
                 timer.response_data = {"status_code": response.status_code}
-                
                 if response.status_code != 200:
                     error_message = f"Failed to get order from Printful: {response.text}"
                     timer.error_message = error_message
                     timer.success = False
                     raise ValueError(error_message)
-                
                 data = response.json()
                 # Don't log full response, just a summary
                 if "result" in data:
                     timer.response_data["has_result"] = True
-                
                 return data.get("result", {})
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="printful_client",

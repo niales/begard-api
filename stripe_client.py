@@ -86,10 +86,8 @@ async def create_payment_intent_async(
     ) as timer:
         try:
             start_time = time.time()
-            
             # Create payment intent
             payment_intent = stripe.PaymentIntent.create(**payment_intent_data)
-            
             execution_time_ms = int((time.time() - start_time) * 1000)
             timer.execution_time_ms = execution_time_ms
             timer.status_code = 200  # Stripe doesn't return status codes directly
@@ -99,12 +97,10 @@ async def create_payment_intent_async(
                 "amount": payment_intent.amount,
                 "currency": payment_intent.currency
             }
-            
             return payment_intent
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="stripe_client",
@@ -138,17 +134,14 @@ async def retrieve_payment_intent_async(
     ) as timer:
         try:
             start_time = time.time()
-            
             # Retrieve payment intent
             payment_intent = stripe.PaymentIntent.retrieve(payment_intent_id)
-            
             # If payment intent has order_id in metadata, use it for logging
             if payment_intent.metadata and "order_id" in payment_intent.metadata:
                 try:
                     timer.related_order_id = int(payment_intent.metadata["order_id"])
                 except (ValueError, TypeError):
                     pass
-            
             execution_time_ms = int((time.time() - start_time) * 1000)
             timer.execution_time_ms = execution_time_ms
             timer.status_code = 200  # Stripe doesn't return status codes directly
@@ -158,12 +151,10 @@ async def retrieve_payment_intent_async(
                 "amount": payment_intent.amount,
                 "currency": payment_intent.currency
             }
-            
             return payment_intent
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="stripe_client",
@@ -222,7 +213,6 @@ async def create_or_update_customer_async(
     ) as timer:
         try:
             start_time = time.time()
-            
             if existing_customer_id:
                 # Update existing customer
                 customer = stripe.Customer.modify(
@@ -232,7 +222,6 @@ async def create_or_update_customer_async(
             else:
                 # Create new customer
                 customer = stripe.Customer.create(**customer_data)
-            
             execution_time_ms = int((time.time() - start_time) * 1000)
             timer.execution_time_ms = execution_time_ms
             timer.status_code = 200  # Stripe doesn't return status codes directly
@@ -240,12 +229,10 @@ async def create_or_update_customer_async(
                 "id": customer.id,
                 "email": customer.email
             }
-            
             return customer
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="stripe_client",
@@ -270,10 +257,8 @@ async def create_refund_async(
         # Get Stripe API key
         settings = await get_stripe_settings_async(db)
         stripe.api_key = settings["secret_key"]
-        
         # Retrieve payment intent to get metadata
         payment_intent = stripe.PaymentIntent.retrieve(payment_intent_id)
-        
         # If payment intent has order_id in metadata, use it for logging
         if payment_intent.metadata and "order_id" in payment_intent.metadata:
             try:
@@ -283,22 +268,17 @@ async def create_refund_async(
     except Exception:
         # If we can't get the payment intent, continue anyway without order_id
         pass
-    
     # Prepare refund data
     refund_data = {
         "payment_intent": payment_intent_id
     }
-    
     if amount:
         refund_data["amount"] = amount
-    
     if reason:
         refund_data["reason"] = reason
-    
     # Get Stripe API key
     settings = await get_stripe_settings_async(db)
     stripe.api_key = settings["secret_key"]
-    
     async with APICallTimer(
         db=db,
         service="stripe",
@@ -309,10 +289,8 @@ async def create_refund_async(
     ) as timer:
         try:
             start_time = time.time()
-            
             # Create refund
             refund = stripe.Refund.create(**refund_data)
-            
             execution_time_ms = int((time.time() - start_time) * 1000)
             timer.execution_time_ms = execution_time_ms
             timer.status_code = 200  # Stripe doesn't return status codes directly
@@ -321,12 +299,10 @@ async def create_refund_async(
                 "status": refund.status,
                 "amount": refund.amount
             }
-            
             return refund
         except Exception as e:
             timer.success = False
             timer.error_message = str(e)
-            
             await log_error(
                 db=db,
                 module="stripe_client",
@@ -348,7 +324,6 @@ def construct_event_from_webhook(
     secret = webhook_secret or STRIPE_WEBHOOK_SECRET
     if not secret:
         raise ValueError("Webhook signing secret not provided and STRIPE_WEBHOOK_SECRET environment variable not set")
-        
     try:
         return stripe.Webhook.construct_event(
             payload=payload,

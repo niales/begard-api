@@ -162,6 +162,9 @@ class Order(Base):
     shipping_carrier = Column(String(100), nullable=True)
     estimated_delivery_date = Column(DateTime, nullable=True)
     shipping_cost = Column(Integer, nullable=True)  # Stored in cents
+    shipping_method = Column(String(100), nullable=True)  # Name of the shipping method
+    tax_amount = Column(Integer, nullable=False, default=0)  # in cents
+    tax_details = Column(JSON, nullable=True)  # JSON tax details
     
     # Address related fields
     shipping_address = Column(String(512), nullable=True)

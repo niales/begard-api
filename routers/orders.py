@@ -5,13 +5,104 @@ from sqlalchemy.future import select
 from typing import List, Optional, Dict, Any
 import datetime
 import os
+from pydantic import BaseModel
 
 from db import get_db, User, Order, OrderItem, Address
-from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead
+from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption
 from auth import current_active_user, current_superuser
 import printful_client
+import tax_service
 
 router = APIRouter(prefix="/orders", tags=["orders"])
+
+# New schemas for shipping rates
+class ShippingRateItem(BaseModel):
+    variant_id: str
+    quantity: int
+
+class ShippingRateRequest(BaseModel):
+    shipping_address_id: int
+    items: List[ShippingRateItem]
+
+class ShippingOption(BaseModel):
+    id: int
+    name: str
+    rate: int  # Amount in cents
+    min_delivery_days: Optional[int] = None
+    max_delivery_days: Optional[int] = None
+
+# New endpoint for shipping rates
+@router.post("/shipping-rates", response_model=List[ShippingOption])
+async def get_shipping_rates(
+    shipping_request: ShippingRateRequest,
+    user: User = Depends(current_active_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Get available shipping options for a given address and items"""
+    # Get Printful store
+    store = await printful_client.get_printful_store_async(db)
+    
+    # Fetch address from DB
+    stmt = select(Address).where(
+        and_(
+            Address.id == shipping_request.shipping_address_id,
+            Address.user_id == user.id
+        )
+    )
+    result = await db.execute(stmt)
+    address = result.scalars().first()
+    if not address:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Specified shipping address not found"
+        )
+    recipient = {
+        "name": address.name,
+        "address1": address.line1,
+        "address2": address.line2,
+        "city": address.city,
+        "state_code": address.state,
+        "country_code": address.country,
+        "zip": address.postal_code
+    }
+    
+    # Prepare items for shipping calculation
+    items = []
+    for item in shipping_request.items:
+        item_dict = {
+            "variant_id": int(item.variant_id),
+            "quantity": item.quantity
+        }
+        if item.external_variant_id:
+            item_dict["external_variant_id"] = item.external_variant_id
+        items.append(item_dict)
+    
+    payload = {
+        "recipient": recipient,
+        "items": items,
+        "currency": "USD",
+        "locale": "en_US"
+    }
+    print("[Printful Shipping Rates Payload]", payload)
+    
+    # Fetch shipping rates from Printful
+    shipping_rates = await printful_client.fetch_shipping_rates_async(
+        recipient=recipient,
+        items=items,
+        store=store,
+        db=db
+    )
+    
+    # Transform to shipping options response model
+    return [
+        ShippingOption(
+            id=rate.get("id"),
+            name=rate.get("name"),
+            rate=int(float(rate.get("rate", "0")) * 100),  # Convert to cents
+            min_delivery_days=rate.get("min_delivery_days"),
+            max_delivery_days=rate.get("max_delivery_days")
+        ) for rate in shipping_rates
+    ]
 
 @router.post("/", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
 async def create_order(
@@ -19,6 +110,18 @@ async def create_order(
     user: User = Depends(current_active_user),
     db: AsyncSession = Depends(get_db)
 ):
+    # Validate shipping_method_id is provided
+    if not order.shipping_method_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Shipping method is required"
+        )
+    if not order.shipping_address_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Shipping address is required"
+        )
+    
     # Get Printful store information
     store = await printful_client.get_printful_store_async(db)
     
@@ -31,7 +134,7 @@ async def create_order(
         try:
             # Fetch product details from Printful
             product_data = await printful_client.fetch_printful_product_detail_async(
-                int(item.product_id), store
+                int(item.product_id), store, db
             )
             
             # Find the correct variant and get its price
@@ -81,71 +184,114 @@ async def create_order(
                 detail=f"Error verifying product: {str(e)}"
             )
     
-    # Get shipping address based on preference
-    shipping_address_text = None
-    
-    # If shipping_address_id is provided, use that address
-    if order.shipping_address_id:
-        stmt = select(Address).where(
-            and_(
-                Address.id == order.shipping_address_id,
-                Address.user_id == user.id
-            )
+    # Fetch address from DB
+    stmt = select(Address).where(
+        and_(
+            Address.id == order.shipping_address_id,
+            Address.user_id == user.id
         )
-        result = await db.execute(stmt)
-        address = result.scalars().first()
-        
-        if not address:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Specified shipping address not found"
-            )
-        
-        # Format address as a string
-        shipping_address_text = (
-            f"{address.name}\n"
-            f"{address.line1}"
-            + (f"\n{address.line2}" if address.line2 else "")
-            + f"\n{address.city}, {address.state} {address.postal_code}"
-            + f"\n{address.country}"
-        )
-    
-    # If shipping_address is provided directly, use that
-    elif order.shipping_address:
-        shipping_address_text = order.shipping_address
-    
-    # Otherwise, try to use the default shipping address
-    else:
-        stmt = select(Address).where(
-            and_(
-                Address.user_id == user.id,
-                Address.is_default_shipping == True
-            )
-        )
-        result = await db.execute(stmt)
-        default_address = result.scalars().first()
-        
-        if default_address:
-            # Format address as a string
-            shipping_address_text = (
-                f"{default_address.name}\n"
-                f"{default_address.line1}"
-                + (f"\n{default_address.line2}" if default_address.line2 else "")
-                + f"\n{default_address.city}, {default_address.state} {default_address.postal_code}"
-                + f"\n{default_address.country}"
-            )
-            order.shipping_address_id = default_address.id
-    
-    # If we still don't have an address, check the legacy field
-    if not shipping_address_text and user.shipping_address:
-        shipping_address_text = user.shipping_address
-    
-    # If we still don't have an address, return an error
-    if not shipping_address_text:
+    )
+    result = await db.execute(stmt)
+    address = result.scalars().first()
+    if not address:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Shipping address is required. Please provide an address or set a default shipping address."
+            detail="Specified shipping address not found"
         )
+    recipient = {
+        "name": address.name,
+        "address1": address.line1,
+        "address2": address.line2,
+        "city": address.city,
+        "state_code": address.state,
+        "country_code": address.country,
+        "zip": address.postal_code
+    }
+    shipping_address_text = (
+        f"{address.name}\n"
+        f"{address.line1}"
+        + (f"\n{address.line2}" if address.line2 else "")
+        + f"\n{address.city}, {address.state} {address.postal_code}"
+        + f"\n{address.country}"
+    )
+    
+    # Calculate taxes
+    tax_amount = 0
+    tax_details = None
+    
+    try:
+        # Prepare items for tax calculation
+        tax_items = []
+        for item in verified_items:
+            tax_items.append({
+                "variant_id": int(item["variant_id"]),
+                "quantity": item["quantity"],
+                "retail_price": str(item["unit_price"] / 100),  # Convert cents to dollars
+                "source": "printful"  # All items are from Printful for now
+            })
+        
+        # Calculate taxes
+        tax_calculator = tax_service.CompositeTaxCalculator()
+        tax_result = await tax_calculator.calculate_order_taxes(
+            items=tax_items,
+            recipient=recipient,
+            db=db
+        )
+        
+        # Get tax amount
+        tax_amount = tax_result["tax_amount"]
+        tax_details = tax_result
+        
+        # Add tax to total amount
+        total_amount += tax_amount
+    except Exception as e:
+        # Log the error but proceed with order creation
+        print(f"Error calculating taxes: {str(e)}")
+        # We'll continue without taxes if there's an error
+    
+    # Prepare items for shipping calculation
+    shipping_items = []
+    for item in verified_items:
+        shipping_items.append({
+            "variant_id": int(item["variant_id"]),
+            "quantity": item["quantity"]
+        })
+        
+    # Verify the shipping method exists and get the rate
+    shipping_cost = 0
+    shipping_method_name = "Standard Shipping"
+    
+    try:
+        # Fetch shipping rates to verify the chosen method
+        shipping_rates = await printful_client.fetch_shipping_rates_async(
+            recipient=recipient,
+            items=shipping_items,
+            store=store,
+            db=db
+        )
+        
+        # Find the selected shipping method
+        selected_shipping = next(
+            (rate for rate in shipping_rates if rate.get("id") == order.shipping_method_id),
+            None
+        )
+        
+        if not selected_shipping:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid shipping method ID: {order.shipping_method_id}"
+            )
+            
+        # Get shipping cost and name
+        shipping_cost = int(float(selected_shipping.get("rate", "0")) * 100)  # Convert to cents
+        shipping_method_name = selected_shipping.get("name", "Standard Shipping")
+        
+        # Add shipping cost to total amount
+        total_amount += shipping_cost
+    except Exception as e:
+        # Log the error but proceed with order creation
+        print(f"Error verifying shipping method: {str(e)}")
+        # We'll continue with the provided shipping method ID even if verification fails
     
     # Create order with verified total amount
     db_order = Order(
@@ -155,6 +301,10 @@ async def create_order(
         shipping_address_id=order.shipping_address_id,
         status="pending",
         payment_status="unpaid",
+        tax_amount=tax_amount,
+        tax_details=tax_details,
+        shipping_cost=shipping_cost,
+        shipping_method=shipping_method_name,
         created_at=datetime.datetime.now(),
         updated_at=datetime.datetime.now()
     )
@@ -180,9 +330,6 @@ async def create_order(
     
     await db.commit()
     await db.refresh(db_order)
-    
-    # Parse the shipping address for Printful
-    recipient = printful_client.parse_printful_address(shipping_address_text)
     
     # Prepare items for Printful order
     printful_items = []
@@ -213,10 +360,12 @@ async def create_order(
         printful_order = await printful_client.create_printful_order_async(
             recipient=recipient,
             items=printful_items,
-            shipping_method=order.shipping_method_id if hasattr(order, 'shipping_method_id') else None,
+            shipping_method=order.shipping_method_id,  # Use the verified shipping method
             store=store,
             external_id=external_id,
-            packing_slip=packing_slip
+            packing_slip=packing_slip,
+            db=db,
+            related_order_id=db_order.id
         )
         
         # Store the Printful order ID in our database

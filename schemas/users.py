@@ -136,9 +136,20 @@ class OrderBase(BaseModel):
     shipping_address: Optional[str] = None
     shipping_address_id: Optional[int] = None
 
-class OrderCreate(OrderBase):
+class ShippingRateItem(BaseModel):
+    variant_id: int
+    quantity: int
+    external_variant_id: Optional[str] = None
+
+class ShippingRateRequest(BaseModel):
+    shipping_address_id: int
+    items: List[ShippingRateItem]
+
+class OrderCreate(BaseModel):
     items: List[OrderItemCreate]
-    payment_method_id: Optional[int] = None  # ID of saved payment method to use
+    shipping_address_id: int
+    payment_method_id: Optional[str] = None
+    shipping_method_id: int
 
 class OrderRead(OrderBase):
     id: int
@@ -152,6 +163,8 @@ class OrderRead(OrderBase):
     shipping_carrier: Optional[str] = None
     estimated_delivery_date: Optional[datetime] = None
     shipping_cost: Optional[int] = None
+    tax_amount: int = 0
+    tax_details: Optional[Dict[str, Any]] = None
     created_at: datetime
     items: List[OrderItemRead]
     
@@ -177,4 +190,11 @@ class PaymentIntentResponse(BaseModel):
 class WebhookEvent(BaseModel):
     id: str
     type: str
-    data: Dict[str, Any] 
+    data: Dict[str, Any]
+
+class ShippingOption(BaseModel):
+    id: int
+    name: str
+    rate: int  # Amount in cents
+    min_delivery_days: Optional[int] = None
+    max_delivery_days: Optional[int] = None 

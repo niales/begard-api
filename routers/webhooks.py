@@ -138,9 +138,7 @@ async def handle_package_shipped(data: Dict[str, Any], db: AsyncSession):
                     order.estimated_delivery_date = datetime.strptime(delivery_date, "%Y-%m-%d")
                 except:
                     pass
-        
         await db.commit()
-        
         # TODO: Send email notification to customer
     except Exception as e:
         await log_error(
@@ -174,9 +172,7 @@ async def handle_package_returned(data: Dict[str, Any], db: AsyncSession):
         # Update order status
         order.status = "returned"
         order.fulfillment_status = "returned"
-        
         await db.commit()
-        
         # TODO: Send email notification to customer and admin
     except Exception as e:
         await log_error(
@@ -223,9 +219,7 @@ async def handle_order_failed(data: Dict[str, Any], db: AsyncSession):
                 level="WARNING",
                 related_order_id=order.id
             )
-        
         await db.commit()
-        
         # TODO: Send email notification to admin
     except Exception as e:
         await log_error(

@@ -14,6 +14,7 @@ from schemas.users import PaymentIntentCreate, PaymentIntentResponse, WebhookEve
 from auth import current_active_user, current_superuser
 import stripe_client
 import printful_client
+import tax_service
 from utils.logging import log_webhook_event, log_error, APICallTimer
 
 router = APIRouter(prefix="/payments", tags=["payments"])
@@ -268,13 +269,47 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                 "name": item.product_data.get("name", "Product")
             })
         
+        # If tax information is missing, calculate it now
+        if order.tax_amount == 0:
+            try:
+                # Prepare items for tax calculation
+                tax_items = []
+                for item in order_items:
+                    tax_items.append({
+                        "variant_id": int(item.variant_id),
+                        "quantity": item.quantity,
+                        "retail_price": str(item.unit_price / 100),  # Convert to dollars
+                        "source": "printful"  # All items from Printful for now
+                    })
+                
+                # Calculate taxes
+                tax_calculator = tax_service.CompositeTaxCalculator()
+                tax_result = await tax_calculator.calculate_order_taxes(
+                    items=tax_items,
+                    recipient=recipient,
+                    db=db,
+                    related_order_id=order.id
+                )
+                
+                # Get tax amount and add to total
+                order.tax_amount = tax_result["tax_amount"]
+                order.tax_details = tax_result
+                order.total_amount += tax_result["tax_amount"]
+                
+                await db.commit()
+            except Exception as e:
+                # Log the error but continue with order processing
+                print(f"Error calculating taxes after payment: {str(e)}")
+        
         # Calculate shipping method
         # For simplicity, we'll use the cheapest shipping method
         # In a real implementation, you'd let the user choose a shipping method
         shipping_rates = await printful_client.fetch_shipping_rates_async(
             recipient=recipient,
             items=[{"variant_id": int(item.variant_id), "quantity": item.quantity} for item in order_items],
-            store=store
+            store=store,
+            db=db,
+            related_order_id=order.id
         )
         
         if not shipping_rates:
@@ -304,27 +339,29 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                     "message": "*** TEST ORDER - DO NOT PROCESS - TEST ORDER ***"
                 }
             
-            printful_order = await printful_client.create_printful_order_async(
-                recipient=recipient,
-                items=printful_items,
-                shipping_method=shipping_method.get('id'),
-                store=store,
+        printful_order = await printful_client.create_printful_order_async(
+            recipient=recipient,
+            items=printful_items,
+            shipping_method=shipping_method.get('id'),
+            store=store,
                 external_id=external_id,
-                packing_slip=packing_slip
-            )
-            
-            # Save Printful order ID
-            order.printful_order_id = printful_order.get('id')
-            order.fulfillment_status = 'draft'
-            order.shipping_cost = int(float(shipping_method.get('rate', '0')) * 100)  # Convert to cents
-            
-            # Save Printful item IDs
-            printful_items_data = printful_order.get('items', [])
-            for i, item in enumerate(order_items):
-                if i < len(printful_items_data):
-                    item.printful_item_id = printful_items_data[i].get('id')
-            
-            await db.commit()
+                packing_slip=packing_slip,
+                db=db,
+                related_order_id=order.id
+        )
+        
+        # Save Printful order ID
+        order.printful_order_id = printful_order.get('id')
+        order.fulfillment_status = 'draft'
+        order.shipping_cost = int(float(shipping_method.get('rate', '0')) * 100)  # Convert to cents
+        
+        # Save Printful item IDs
+        printful_items_data = printful_order.get('items', [])
+        for i, item in enumerate(order_items):
+            if i < len(printful_items_data):
+                item.printful_item_id = printful_items_data[i].get('id')
+        
+        await db.commit()
         
         # Check environment and only confirm the order in production
         if environment == "prod":
@@ -333,17 +370,14 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                 order_id=order.printful_order_id,
                 store=store
             )
-            
             # Update fulfillment status
             order.fulfillment_status = 'pending'
             order.status = 'processing'
-            
             # Update tracking info if available
             shipment = confirmed_order.get('shipment')
             if shipment:
                 order.tracking_number = shipment.get('tracking_number')
                 order.shipping_carrier = shipment.get('carrier')
-                
                 # Parse estimated delivery date if available
                 delivery_date_str = shipment.get('estimated_delivery_date')
                 if delivery_date_str:

@@ -100,7 +100,7 @@ async def get_products(db: AsyncSession = Depends(get_db)) -> ProductsResponse:
         store = await printful_client.get_printful_store_async(db)
         
         # Fetch products from Printful
-        printful_data = await printful_client.fetch_printful_products_async(store)
+        printful_data = await printful_client.fetch_printful_products_async(store, db)
         
         # Convert to our models
         products = printful_client.convert_printful_products_to_models(printful_data)
