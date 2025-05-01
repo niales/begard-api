@@ -163,6 +163,7 @@ class Order(Base):
     estimated_delivery_date = Column(DateTime, nullable=True)
     shipping_cost = Column(Integer, nullable=True)  # Stored in cents
     shipping_method = Column(String(100), nullable=True)  # Name of the shipping method
+    shipping_method_id = Column(String(100), nullable=True)  # Printful shipping method ID
     tax_amount = Column(Integer, nullable=False, default=0)  # in cents
     tax_details = Column(JSON, nullable=True)  # JSON tax details
     

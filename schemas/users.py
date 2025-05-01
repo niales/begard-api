@@ -118,6 +118,7 @@ class OrderItemBase(BaseModel):
     product_id: str
     variant_id: str
     quantity: int = 1
+    external_variant_id: Optional[str] = None
 
 # For OrderItemCreate, we don't accept unit_price from client
 class OrderItemCreate(OrderItemBase):
@@ -149,7 +150,7 @@ class OrderCreate(BaseModel):
     items: List[OrderItemCreate]
     shipping_address_id: int
     payment_method_id: Optional[str] = None
-    shipping_method_id: int
+    shipping_method_id: str
 
 class OrderRead(OrderBase):
     id: int
@@ -174,6 +175,7 @@ class OrderUpdate(BaseModel):
     status: Optional[str] = None
     shipping_address_id: int
     payment_method_id: Optional[int] = None
+    shipping_method_id: Optional[str] = None
 
 # Payment Schemas
 class PaymentIntentCreate(BaseModel):
@@ -193,7 +195,7 @@ class WebhookEvent(BaseModel):
     data: Dict[str, Any]
 
 class ShippingOption(BaseModel):
-    id: int
+    id: str
     name: str
     rate: int  # Amount in cents
     min_delivery_days: Optional[int] = None

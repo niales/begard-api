@@ -358,7 +358,7 @@ async def fetch_shipping_rates_async(
 async def create_printful_order_async(
     recipient: Dict[str, Any],
     items: List[Dict[str, Any]],
-    shipping_method: int,  # Shipping method ID from shipping rates
+    shipping_method: str,  # Shipping method ID (e.g., "STANDARD", "EXPEDITED")
     store: PrintfulStore,
     db: AsyncSession = None,
     related_order_id: Optional[int] = None,
@@ -375,11 +375,11 @@ async def create_printful_order_async(
         "Content-Type": "application/json"
     }
     
-    # Prepare payload
+    # Prepare payload with shipping method as is
     payload = {
         "recipient": recipient,
         "items": items,
-        "shipping": shipping_method
+        "shipping": shipping_method  # Use the shipping method as is (e.g., "STANDARD")
     }
     
     # Add optional fields
@@ -391,6 +391,9 @@ async def create_printful_order_async(
         payload["packing_slip"] = packing_slip
     if external_id:
         payload["external_id"] = external_id
+
+    # Log the payload right before sending to Printful
+    print("[Printful API Order Payload]", payload)
     
     # If no db session is provided, we can't log
     if db is None:

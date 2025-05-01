@@ -6,30 +6,16 @@ from typing import List, Optional, Dict, Any
 import datetime
 import os
 from pydantic import BaseModel
+from sqlalchemy.orm import selectinload
 
 from db import get_db, User, Order, OrderItem, Address
 from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption
 from auth import current_active_user, current_superuser
 import printful_client
 import tax_service
+from utils.logging import log_error
 
 router = APIRouter(prefix="/orders", tags=["orders"])
-
-# New schemas for shipping rates
-class ShippingRateItem(BaseModel):
-    variant_id: str
-    quantity: int
-
-class ShippingRateRequest(BaseModel):
-    shipping_address_id: int
-    items: List[ShippingRateItem]
-
-class ShippingOption(BaseModel):
-    id: int
-    name: str
-    rate: int  # Amount in cents
-    min_delivery_days: Optional[int] = None
-    max_delivery_days: Optional[int] = None
 
 # New endpoint for shipping rates
 @router.post("/shipping-rates", response_model=List[ShippingOption])
@@ -70,7 +56,7 @@ async def get_shipping_rates(
     items = []
     for item in shipping_request.items:
         item_dict = {
-            "variant_id": int(item.variant_id),
+            "variant_id": item.variant_id,  # Keep as string
             "quantity": item.quantity
         }
         if item.external_variant_id:
@@ -170,6 +156,7 @@ async def create_order(
             verified_items.append({
                 "product_id": item.product_id,
                 "variant_id": item.variant_id,
+                "external_variant_id": item.external_variant_id,  # Store external_variant_id
                 "quantity": item.quantity,
                 "unit_price": variant_price,
                 "product_data": product_data_to_store
@@ -224,7 +211,7 @@ async def create_order(
         tax_items = []
         for item in verified_items:
             tax_items.append({
-                "variant_id": int(item["variant_id"]),
+                "variant_id": item["variant_id"],  # Keep as string
                 "quantity": item["quantity"],
                 "retail_price": str(item["unit_price"] / 100),  # Convert cents to dollars
                 "source": "printful"  # All items are from Printful for now
@@ -253,45 +240,44 @@ async def create_order(
     shipping_items = []
     for item in verified_items:
         shipping_items.append({
-            "variant_id": int(item["variant_id"]),
-            "quantity": item["quantity"]
+            "variant_id": item["variant_id"],  # Keep as string
+            "quantity": item["quantity"],
+            "external_variant_id": item.get("external_variant_id")  # Add external_variant_id if present
         })
         
     # Verify the shipping method exists and get the rate
     shipping_cost = 0
     shipping_method_name = "Standard Shipping"
     
-    try:
-        # Fetch shipping rates to verify the chosen method
-        shipping_rates = await printful_client.fetch_shipping_rates_async(
-            recipient=recipient,
-            items=shipping_items,
-            store=store,
-            db=db
+    # Fetch shipping rates to verify the chosen method
+    shipping_rates = await printful_client.fetch_shipping_rates_async(
+        recipient=recipient,
+        items=shipping_items,
+        store=store,
+        db=db
+    )
+    
+    # Find the selected shipping method
+    selected_shipping = next(
+        (rate for rate in shipping_rates if rate.get("id") == order.shipping_method_id),
+        None
+    )
+    
+    if not selected_shipping:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid shipping method ID: {order.shipping_method_id}"
         )
         
-        # Find the selected shipping method
-        selected_shipping = next(
-            (rate for rate in shipping_rates if rate.get("id") == order.shipping_method_id),
-            None
-        )
-        
-        if not selected_shipping:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid shipping method ID: {order.shipping_method_id}"
-            )
-            
-        # Get shipping cost and name
-        shipping_cost = int(float(selected_shipping.get("rate", "0")) * 100)  # Convert to cents
-        shipping_method_name = selected_shipping.get("name", "Standard Shipping")
-        
-        # Add shipping cost to total amount
-        total_amount += shipping_cost
-    except Exception as e:
-        # Log the error but proceed with order creation
-        print(f"Error verifying shipping method: {str(e)}")
-        # We'll continue with the provided shipping method ID even if verification fails
+    # Get shipping cost and name
+    shipping_cost = int(float(selected_shipping.get("rate", "0")) * 100)  # Convert to cents
+    shipping_method_name = selected_shipping.get("name", "Standard Shipping")
+    
+    # Keep the original shipping_method_id for Printful - they expect strings like "STANDARD"
+    printful_shipping_method = order.shipping_method_id
+    
+    # Add shipping cost to total amount
+    total_amount += shipping_cost
     
     # Create order with verified total amount
     db_order = Order(
@@ -305,6 +291,7 @@ async def create_order(
         tax_details=tax_details,
         shipping_cost=shipping_cost,
         shipping_method=shipping_method_name,
+        shipping_method_id=order.shipping_method_id,  # Store original shipping method ID
         created_at=datetime.datetime.now(),
         updated_at=datetime.datetime.now()
     )
@@ -328,19 +315,25 @@ async def create_order(
         )
         db.add(order_item)
     
-    await db.commit()
-    await db.refresh(db_order)
-    
-    # Prepare items for Printful order
-    printful_items = []
-    for item in verified_items:
-        printful_items.append({
-            "variant_id": int(item["variant_id"]),
-            "quantity": item["quantity"],
-            "retail_price": str(item["unit_price"] / 100),  # Convert back to dollars
-        })
-    
     try:
+        await db.commit()
+        await db.refresh(db_order)
+
+        # Eagerly load items to avoid async lazy loading errors
+        stmt = select(Order).options(selectinload(Order.items)).where(Order.id == db_order.id)
+        result = await db.execute(stmt)
+        db_order = result.scalars().first()
+
+        # Prepare items for Printful order
+        printful_items = []
+        for item in verified_items:
+            printful_items.append({
+                "variant_id": item["variant_id"],  # Keep as string, don't convert to int
+                "quantity": item["quantity"],
+                "retail_price": str(item["unit_price"] / 100),  # Convert back to dollars
+                "external_variant_id": item["external_variant_id"]  # Include external_variant_id
+            })
+        
         # Check the environment
         environment = os.getenv("ENVIRONMENT", "dev").lower()
         
@@ -360,7 +353,7 @@ async def create_order(
         printful_order = await printful_client.create_printful_order_async(
             recipient=recipient,
             items=printful_items,
-            shipping_method=order.shipping_method_id,  # Use the verified shipping method
+            shipping_method=printful_shipping_method,  # Use the original string like "STANDARD"
             store=store,
             external_id=external_id,
             packing_slip=packing_slip,
@@ -377,15 +370,22 @@ async def create_order(
             
         await db.commit()
         await db.refresh(db_order)
+        
+        return db_order
     except Exception as e:
-        # Log the error but don't fail the order creation
-        print(f"Error creating Printful order: {str(e)}")
-        db_order.status = "error"
-        # Cannot store notes if there's no column, so just log it
-        print(f"Order {db_order.id} error: {str(e)}")
-        await db.commit()
-    
-    return db_order
+        await db.rollback()
+        await log_error(
+            db=db,
+            module="orders",
+            function="create_order",
+            message=f"Error creating order: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create order: {str(e)}"
+        )
 
 @router.get("/", response_model=List[OrderRead])
 async def get_user_orders(
