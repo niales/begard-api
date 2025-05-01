@@ -374,14 +374,13 @@ async def create_printful_order_async(
         "X-PF-Store-Id": store.store_id,
         "Content-Type": "application/json"
     }
-    
+    url = "https://api.printful.com/orders"
     # Prepare payload with shipping method as is
     payload = {
         "recipient": recipient,
         "items": items,
         "shipping": shipping_method  # Use the shipping method as is (e.g., "STANDARD")
     }
-    
     # Add optional fields
     if retail_costs:
         payload["retail_costs"] = retail_costs
@@ -391,23 +390,18 @@ async def create_printful_order_async(
         payload["packing_slip"] = packing_slip
     if external_id:
         payload["external_id"] = external_id
-
-    # Log the payload right before sending to Printful
-    print("[Printful API Order Payload]", payload)
-    
+    # Log the URL and payload before sending
+    print(f"[Printful API Order URL] {url}")
+    print(f"[Printful API Order Payload] {payload}")
     # If no db session is provided, we can't log
     if db is None:
         async with httpx.AsyncClient() as client:
-            response = await client.post(
-                "https://api.printful.com/orders", 
-                headers=headers, 
-                json=payload
-            )
+            response = await client.post(url, headers=headers, json=payload)
+            print(f"[Printful API Order Response] Status: {response.status_code}, Body: {response.text}")
             if response.status_code not in (200, 201):
                 raise ValueError(f"Failed to create order in Printful: {response.text}")
             data = response.json()
             return data.get("result", {})
-    
     # With db session, log the API call
     request_data = {
         "headers": {
@@ -416,7 +410,6 @@ async def create_printful_order_async(
         },
         "payload": payload
     }
-    
     async with APICallTimer(
         db=db,
         service="printful",
@@ -427,11 +420,8 @@ async def create_printful_order_async(
     ) as timer:
         try:
             async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    "https://api.printful.com/orders", 
-                    headers=headers, 
-                    json=payload
-                )
+                response = await client.post(url, headers=headers, json=payload)
+                print(f"[Printful API Order Response] Status: {response.status_code}, Body: {response.text}")
                 timer.status_code = response.status_code
                 response_json = response.json() if response.status_code in (200, 201) else {"error": response.text}
                 timer.response_data = {

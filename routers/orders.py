@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import selectinload
 
 from db import get_db, User, Order, OrderItem, Address
-from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption
+from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption, ProductInfo
 from auth import current_active_user, current_superuser
 import printful_client
 import tax_service
@@ -129,14 +129,18 @@ async def create_order(
             variant_name = "Unknown Variant"
             product_name = product_data.get("sync_product", {}).get("name", "Unknown Product")
             thumbnail_url = product_data.get("sync_product", {}).get("thumbnail_url", "")
+            variant_id_int = None
+            product_id_int = int(item.product_id)
             
             # Look through all variants to find the matching one
             for variant in product_data.get("sync_variants", []):
                 if str(variant.get("id")) == item.variant_id:
                     variant_found = True
-                    # Get price and convert from dollars to cents
                     variant_price = int(float(variant.get("retail_price", "0")) * 100)
                     variant_name = variant.get("name", "Variant")
+                    variant_id_int = int(variant.get("id"))
+                    prod_info_product_id = variant.get("product").get("product_id")
+                    prod_info_variant_id = variant.get("product").get("variant_id")
                     break
             
             if not variant_found:
@@ -145,12 +149,13 @@ async def create_order(
                     detail=f"Invalid variant ID: {item.variant_id} for product ID: {item.product_id}"
                 )
             
-            # Create product data to store with order item
-            product_data_to_store = {
-                "name": product_name,
-                "variant": variant_name,
-                "thumbnail_url": thumbnail_url
-            }
+            # Create ProductInfo object for product sub-object
+            product_info = ProductInfo(
+                variant_id=prod_info_variant_id,
+                product_id=prod_info_product_id,
+                image=thumbnail_url,
+                name=product_name
+            )
             
             # Add to verified items list
             verified_items.append({
@@ -159,7 +164,7 @@ async def create_order(
                 "external_variant_id": item.external_variant_id,  # Store external_variant_id
                 "quantity": item.quantity,
                 "unit_price": variant_price,
-                "product_data": product_data_to_store
+                "product_data": product_info
             })
             
             # Add to total amount
@@ -311,7 +316,7 @@ async def create_order(
             variant_id=item_data["variant_id"],
             quantity=item_data["quantity"],
             unit_price=item_data["unit_price"],  # Server-verified price
-            product_data=item_data["product_data"]  # Detailed product data
+            product_data=item_data["product_data"].dict()  # Store as dict for DB
         )
         db.add(order_item)
     
@@ -327,11 +332,16 @@ async def create_order(
         # Prepare items for Printful order
         printful_items = []
         for item in verified_items:
+            product: ProductInfo = item["product_data"]
             printful_items.append({
-                "variant_id": item["variant_id"],  # Keep as string, don't convert to int
+                #"variant_id": int(item["variant_id"]),  # Keep as string, don't convert to int
+                #"variant_id": 12765,
                 "quantity": item["quantity"],
-                "retail_price": str(item["unit_price"] / 100),  # Convert back to dollars
-                "external_variant_id": item["external_variant_id"]  # Include external_variant_id
+                #"product_id": item["product_id"],
+                "sync_variant_id": int(item["variant_id"]),
+                #"retail_price": str(item["unit_price"] / 100),  # Convert back to dollars
+                #"external_variant_id": str(db_order.id),
+                #"product": product.dict()  # Use ProductInfo dict
             })
         
         # Check the environment
@@ -392,7 +402,7 @@ async def get_user_orders(
     user: User = Depends(current_active_user),
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(Order).where(Order.user_id == user.id)
+    stmt = select(Order).options(selectinload(Order.items)).where(Order.user_id == user.id)
     result = await db.execute(stmt)
     return result.scalars().all()
 
@@ -402,7 +412,7 @@ async def get_order(
     user: User = Depends(current_active_user),
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(Order).where(
+    stmt = select(Order).options(selectinload(Order.items)).where(
         and_(
             Order.id == order_id,
             Order.user_id == user.id
@@ -427,7 +437,7 @@ async def update_order(
     db: AsyncSession = Depends(get_db)
 ):
     # Only allow users to update their own orders
-    stmt = select(Order).where(
+    stmt = select(Order).options(selectinload(Order.items)).where(
         and_(
             Order.id == order_id,
             Order.user_id == user.id
@@ -486,7 +496,7 @@ async def get_all_orders(
     db: AsyncSession = Depends(get_db)
 ):
     # Admin-only endpoint to get all orders
-    stmt = select(Order)
+    stmt = select(Order).options(selectinload(Order.items))
     result = await db.execute(stmt)
     return result.scalars().all()
 
@@ -498,7 +508,7 @@ async def admin_update_order(
     db: AsyncSession = Depends(get_db)
 ):
     # Admin endpoint to update any order
-    stmt = select(Order).where(Order.id == order_id)
+    stmt = select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
     
@@ -539,7 +549,7 @@ async def delete_order(
     superuser: User = Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(Order).where(Order.id == order_id)
+    stmt = select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
     
@@ -565,7 +575,7 @@ async def cancel_order(
     Once fulfillment begins, orders cannot be cancelled.
     """
     # Get the order
-    stmt = select(Order).where(
+    stmt = select(Order).options(selectinload(Order.items)).where(
         and_(
             Order.id == order_id,
             Order.user_id == user.id
@@ -641,7 +651,7 @@ async def admin_cancel_order(
     Admin endpoint to cancel any order in Printful
     """
     # Get the order (admin can cancel any order)
-    stmt = select(Order).where(Order.id == order_id)
+    stmt = select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
     
