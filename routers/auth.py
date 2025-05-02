@@ -10,6 +10,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 
 from db import User, get_db
 from settings import settings
@@ -40,7 +41,10 @@ def get_password_hash(password):
     return pwd_context.hash(password)
 
 async def get_user(db: AsyncSession, email: str):
-    stmt = select(User).where(User.email == email)
+    stmt = select(User).options(
+        selectinload(User.addresses),
+        selectinload(User.payment_methods)
+    ).where(User.email == email)
     result = await db.execute(stmt)
     return result.scalars().first()
 

@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, or_, func
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 from typing import List, Optional, Dict, Any
 import json
 
@@ -42,7 +43,7 @@ async def get_products(
     db: AsyncSession = Depends(get_db)
 ):
     # Build query with filters
-    query = select(Product)
+    query = select(Product).options(selectinload(Product.variants))
     
     filters = []
     if category:
@@ -77,7 +78,7 @@ async def get_product(
     product_id: int,
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(Product).where(Product.id == product_id)
+    stmt = select(Product).options(selectinload(Product.variants)).where(Product.id == product_id)
     result = await db.execute(stmt)
     product = result.scalars().first()
     

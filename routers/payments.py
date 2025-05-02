@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 from typing import List, Optional
 import json
 import stripe
@@ -29,7 +31,11 @@ async def create_payment_intent(
     Create a payment intent for an order
     """
     # Get the order
-    stmt = select(Order).where(
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(
         and_(
             Order.id == intent_data.order_id,
             Order.user_id == user.id
@@ -225,7 +231,11 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
         return
     
     # Update order payment status
-    stmt = select(Order).where(Order.id == int(order_id))
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.id == int(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
     
@@ -414,7 +424,11 @@ async def handle_payment_failed(payment_intent, db: AsyncSession):
         return
     
     # Update order payment status
-    stmt = select(Order).where(Order.id == int(order_id))
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.id == int(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
     

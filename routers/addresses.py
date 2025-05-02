@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 from typing import List
 
 from db import get_db, User, Address

@@ -325,7 +325,12 @@ async def create_order(
         await db.refresh(db_order)
 
         # Eagerly load items to avoid async lazy loading errors
-        stmt = select(Order).options(selectinload(Order.items)).where(Order.id == db_order.id)
+        stmt = select(Order).options(
+            selectinload(Order.items),
+            selectinload(Order.address),
+            selectinload(Order.payment_method),
+            selectinload(Order.user)
+        ).where(Order.id == db_order.id)
         result = await db.execute(stmt)
         db_order = result.scalars().first()
 
@@ -402,7 +407,11 @@ async def get_user_orders(
     user: User = Depends(current_active_user),
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(Order).options(selectinload(Order.items)).where(Order.user_id == user.id)
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.user_id == user.id)
     result = await db.execute(stmt)
     return result.scalars().all()
 
@@ -412,7 +421,11 @@ async def get_order(
     user: User = Depends(current_active_user),
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(Order).options(selectinload(Order.items)).where(
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(
         and_(
             Order.id == order_id,
             Order.user_id == user.id
@@ -437,7 +450,11 @@ async def update_order(
     db: AsyncSession = Depends(get_db)
 ):
     # Only allow users to update their own orders
-    stmt = select(Order).options(selectinload(Order.items)).where(
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(
         and_(
             Order.id == order_id,
             Order.user_id == user.id
@@ -496,7 +513,11 @@ async def get_all_orders(
     db: AsyncSession = Depends(get_db)
 ):
     # Admin-only endpoint to get all orders
-    stmt = select(Order).options(selectinload(Order.items))
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    )
     result = await db.execute(stmt)
     return result.scalars().all()
 
@@ -508,7 +529,11 @@ async def admin_update_order(
     db: AsyncSession = Depends(get_db)
 ):
     # Admin endpoint to update any order
-    stmt = select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
     
@@ -549,7 +574,11 @@ async def delete_order(
     superuser: User = Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
     
@@ -575,7 +604,11 @@ async def cancel_order(
     Once fulfillment begins, orders cannot be cancelled.
     """
     # Get the order
-    stmt = select(Order).options(selectinload(Order.items)).where(
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(
         and_(
             Order.id == order_id,
             Order.user_id == user.id
@@ -651,7 +684,11 @@ async def admin_cancel_order(
     Admin endpoint to cancel any order in Printful
     """
     # Get the order (admin can cancel any order)
-    stmt = select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
     

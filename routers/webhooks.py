@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, select
+from sqlalchemy.orm import selectinload
 from typing import Dict, Any
 import json
 from datetime import datetime
@@ -35,7 +36,11 @@ async def handle_printful_webhook(
         if data and "order" in data and data["order"] and "id" in data["order"]:
             printful_order_id = str(data["order"]["id"])
             # Find corresponding order in our system
-            stmt = select(Order).where(Order.printful_order_id == printful_order_id)
+            stmt = select(Order).options(
+                selectinload(Order.items),
+                selectinload(Order.address),
+                selectinload(Order.payment_method)
+            ).where(Order.printful_order_id == printful_order_id)
             result = await db.execute(stmt)
             order = result.scalars().first()
             if order:
@@ -113,7 +118,11 @@ async def handle_package_shipped(data: Dict[str, Any], db: AsyncSession):
         return
     
     # Find the order in our database
-    stmt = select(Order).where(Order.printful_order_id == str(order_id))
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.printful_order_id == str(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
     
@@ -161,7 +170,11 @@ async def handle_package_returned(data: Dict[str, Any], db: AsyncSession):
         return
     
     # Find the order in our database
-    stmt = select(Order).where(Order.printful_order_id == str(order_id))
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.printful_order_id == str(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
     
@@ -195,7 +208,11 @@ async def handle_order_failed(data: Dict[str, Any], db: AsyncSession):
         return
     
     # Find the order in our database
-    stmt = select(Order).where(Order.printful_order_id == str(order_id))
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.printful_order_id == str(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
     
@@ -242,7 +259,11 @@ async def handle_order_canceled(data: Dict[str, Any], db: AsyncSession):
         return
     
     # Find the order in our database
-    stmt = select(Order).where(Order.printful_order_id == str(order_id))
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.payment_method)
+    ).where(Order.printful_order_id == str(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
     
