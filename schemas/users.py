@@ -113,19 +113,11 @@ class UserRegisterResponse(BaseModel):
 
     model_config = {"from_attributes": True}
 
-# Order Schemas
-class ProductInfo(BaseModel):
-    variant_id: int
-    product_id: int
-    image: str
-    name: str
-
 class OrderItemBase(BaseModel):
     product_id: str
     variant_id: str
     quantity: int = 1
     external_variant_id: Optional[str] = None
-    product: Optional[ProductInfo] = None  # Use ProductInfo model for product sub-object
 
 # For OrderItemCreate, we don't accept unit_price from client
 class OrderItemCreate(OrderItemBase):
