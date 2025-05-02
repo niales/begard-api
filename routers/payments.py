@@ -1,18 +1,15 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Header
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import and_, or_, select, update
-from sqlalchemy.future import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
 import json
 import stripe
-from stripe.error import StripeError
 from datetime import datetime
 import os
 
-from db import get_db, User, Order, OrderItem, PaymentMethod, StripeSettings
-from schemas.users import PaymentMethodCreate, PaymentMethodRead, PaymentMethodUpdate
-from schemas.users import PaymentIntentCreate, PaymentIntentResponse, WebhookEvent
+from db import get_db, User, Order, OrderItem
+from schemas.users import WebhookEvent
 from auth import current_active_user, current_superuser
 import stripe_client
 import printful_client
@@ -20,99 +17,6 @@ import tax_service
 from utils.logging import log_webhook_event, log_error, APICallTimer
 
 router = APIRouter(prefix="/payments", tags=["payments"])
-
-@router.post("/intent", response_model=PaymentIntentResponse)
-async def create_payment_intent(
-    intent_data: PaymentIntentCreate,
-    user: User = Depends(current_active_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Create a payment intent for an order
-    """
-    # Get the order
-    stmt = select(Order).options(
-        selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
-    ).where(
-        and_(
-            Order.id == intent_data.order_id,
-            Order.user_id == user.id
-        )
-    )
-    result = await db.execute(stmt)
-    order = result.scalars().first()
-    
-    if not order:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, 
-            detail="Order not found"
-        )
-    
-    # Check if order is not already paid
-    if order.payment_status == 'paid':
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
-            detail="Order is already paid"
-        )
-    
-    # Ensure user has a Stripe customer ID
-    if not user.stripe_customer_id:
-        # Create a customer in Stripe
-        try:
-            customer = await stripe_client.create_or_update_customer_async(
-                email=user.email,
-                name=user.full_name,
-                db=db,
-                metadata={"user_id": str(user.id)}
-            )
-            
-            # Update user with Stripe customer ID
-            user.stripe_customer_id = customer['id']
-            await db.commit()
-        except Exception as e:
-            await db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to create Stripe customer: {str(e)}"
-            )
-    
-    # Prepare metadata for the payment intent
-    metadata = {
-        "order_id": str(order.id),
-        "user_id": str(user.id)
-    }
-    
-    # Create payment intent
-    try:
-        payment_intent = await stripe_client.create_payment_intent_async(
-            amount=order.total_amount,
-            currency="usd",
-            customer_id=user.stripe_customer_id,
-            metadata=metadata,
-            db=db
-        )
-        
-        # Update order with payment intent ID
-        order.stripe_payment_intent_id = payment_intent['id']
-        order.payment_status = "pending"
-        await db.commit()
-        
-        # Return payment intent details
-        return PaymentIntentResponse(
-            client_secret=payment_intent['client_secret'],
-            payment_intent_id=payment_intent['id'],
-            amount=payment_intent['amount'],
-            currency=payment_intent['currency'],
-            status=payment_intent['status']
-        )
-    except Exception as e:
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create payment intent: {str(e)}"
-        )
 
 @router.post("/webhook", status_code=status.HTTP_200_OK)
 async def handle_stripe_webhook(
@@ -230,16 +134,53 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
     if not order_id:
         return
     
+    # Get the payment intent ID and amount
+    payment_intent_id = payment_intent.get('id')
+    payment_amount = payment_intent.get('amount', 0)
+    
     # Update order payment status
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.id == int(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
     
     if not order:
+        return
+    
+    # Verify that the payment matches the order
+    payment_mismatch = False
+    mismatch_reason = None
+    
+    # Verify that the payment amount matches the order total
+    if payment_amount != order.total_amount:
+        payment_mismatch = True
+        mismatch_reason = f"Payment amount ({payment_amount}) does not match order total ({order.total_amount})"
+    
+    # Verify that the payment intent ID matches what's stored in the order
+    if order.stripe_payment_intent_id and payment_intent_id != order.stripe_payment_intent_id:
+        payment_mismatch = True
+        mismatch_reason = f"Payment intent ID ({payment_intent_id}) does not match order's payment intent ID ({order.stripe_payment_intent_id})"
+    
+    # If there's a payment mismatch, mark it as discrepancy and don't fulfill
+    if payment_mismatch:
+        # Log the discrepancy
+        await log_error(
+            db=db,
+            module="payments",
+            function="handle_payment_succeeded",
+            message=f"Payment mismatch for order {order_id}: {mismatch_reason}",
+            level="ERROR",
+            related_order_id=int(order_id)
+        )
+        
+        # Mark the order as having a payment discrepancy
+        order.payment_status = 'discrepancy'
+        order.status = 'on_hold'
+        await db.commit()
+        
+        # Don't proceed with order fulfillment
         return
     
     # Update order payment status
@@ -426,8 +367,7 @@ async def handle_payment_failed(payment_intent, db: AsyncSession):
     # Update order payment status
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.id == int(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
@@ -435,226 +375,4 @@ async def handle_payment_failed(payment_intent, db: AsyncSession):
     if order:
         order.payment_status = 'failed'
         order.status = 'failed'
-        await db.commit()
-
-@router.post("/methods", response_model=PaymentMethodRead)
-async def create_payment_method(
-    payment_method: PaymentMethodCreate,
-    user: User = Depends(current_active_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Save a payment method for a user
-    """
-    # Get Stripe API key from environment variable
-    stripe_secret_key = stripe_client.STRIPE_SECRET_KEY
-    
-    if not stripe_secret_key:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="STRIPE_SECRET_KEY environment variable not set"
-        )
-    
-    # Ensure user has a Stripe customer ID
-    if not user.stripe_customer_id:
-        # Create a customer in Stripe
-        try:
-            customer = await stripe_client.create_or_update_customer_async(
-                email=user.email,
-                name=user.full_name,
-                db=db,
-                metadata={"user_id": str(user.id)}
-            )
-            
-            # Update user with Stripe customer ID
-            user.stripe_customer_id = customer['id']
-            await db.commit()
-        except Exception as e:
-            await db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to create Stripe customer: {str(e)}"
-            )
-    
-    # Initialize Stripe with API key
-    stripe.api_key = stripe_secret_key
-    
-    try:
-        # Attach payment method to customer
-        stripe.PaymentMethod.attach(
-            payment_method.stripe_payment_method_id,
-            customer=user.stripe_customer_id
-        )
-        
-        # Get payment method details
-        stripe_payment_method = stripe.PaymentMethod.retrieve(
-            payment_method.stripe_payment_method_id
-        )
-        
-        # Check if this should be the default payment method
-        is_default = payment_method.is_default
-        
-        # If this is the first payment method, make it default
-        stmt = select(PaymentMethod).where(PaymentMethod.user_id == user.id)
-        result = await db.execute(stmt)
-        existing_methods = result.scalars().all()
-        
-        if not existing_methods:
-            is_default = True
-        
-        # If this is being set as default, unset others
-        if is_default:
-            for method in existing_methods:
-                if method.is_default:
-                    method.is_default = False
-        
-        # Create payment method in database
-        card_info = stripe_payment_method.get('card', {})
-        db_payment_method = PaymentMethod(
-            user_id=user.id,
-            stripe_payment_method_id=payment_method.stripe_payment_method_id,
-            payment_type=stripe_payment_method.get('type', 'unknown'),
-            last_four=card_info.get('last4'),
-            expiry_month=card_info.get('exp_month'),
-            expiry_year=card_info.get('exp_year'),
-            brand=card_info.get('brand'),
-            is_default=is_default
-        )
-        
-        db.add(db_payment_method)
-        await db.commit()
-        await db.refresh(db_payment_method)
-        
-        return db_payment_method
-    except StripeError as e:
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Stripe error: {str(e)}"
-        )
-    except Exception as e:
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to save payment method: {str(e)}"
-        )
-
-@router.get("/methods", response_model=List[PaymentMethodRead])
-async def get_payment_methods(
-    user: User = Depends(current_active_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Get all payment methods for a user
-    """
-    stmt = select(PaymentMethod).where(PaymentMethod.user_id == user.id)
-    result = await db.execute(stmt)
-    return result.scalars().all()
-
-@router.delete("/methods/{payment_method_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_payment_method(
-    payment_method_id: int,
-    user: User = Depends(current_active_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Delete a payment method
-    """
-    # Get payment method
-    stmt = select(PaymentMethod).where(
-        and_(
-            PaymentMethod.id == payment_method_id,
-            PaymentMethod.user_id == user.id
-        )
-    )
-    result = await db.execute(stmt)
-    payment_method = result.scalars().first()
-    
-    if not payment_method:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Payment method not found"
-        )
-    
-    # Get Stripe API key from environment variable
-    stripe_secret_key = stripe_client.STRIPE_SECRET_KEY
-    
-    if stripe_secret_key:
-        # Initialize Stripe with API key
-        stripe.api_key = stripe_secret_key
-        
-        try:
-            # Detach payment method from customer
-            stripe.PaymentMethod.detach(payment_method.stripe_payment_method_id)
-        except StripeError as e:
-            # If the payment method is already detached, just continue
-            pass
-    
-    # If this was the default payment method, set another one as default
-    if payment_method.is_default:
-        stmt = select(PaymentMethod).where(
-            and_(
-                PaymentMethod.user_id == user.id,
-                PaymentMethod.id != payment_method_id
-            )
-        ).order_by(PaymentMethod.created_at.desc())
-        result = await db.execute(stmt)
-        new_default = result.scalars().first()
-        
-        if new_default:
-            new_default.is_default = True
-    
-    # Delete payment method
-    await db.delete(payment_method)
-    await db.commit()
-    
-    return None
-
-@router.put("/methods/{payment_method_id}", response_model=PaymentMethodRead)
-async def update_payment_method(
-    payment_method_id: int,
-    update_data: PaymentMethodUpdate,
-    user: User = Depends(current_active_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Update a payment method (set as default)
-    """
-    # Get payment method
-    stmt = select(PaymentMethod).where(
-        and_(
-            PaymentMethod.id == payment_method_id,
-            PaymentMethod.user_id == user.id
-        )
-    )
-    result = await db.execute(stmt)
-    payment_method = result.scalars().first()
-    
-    if not payment_method:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Payment method not found"
-        )
-    
-    # Set as default if requested
-    if update_data.is_default:
-        # First unset any existing default
-        stmt = select(PaymentMethod).where(
-            and_(
-                PaymentMethod.user_id == user.id,
-                PaymentMethod.is_default == True
-            )
-        )
-        result = await db.execute(stmt)
-        current_default = result.scalars().first()
-        
-        if current_default and current_default.id != payment_method_id:
-            current_default.is_default = False
-        
-        # Set the new default
-        payment_method.is_default = True
-        
-        await db.commit()
-        await db.refresh(payment_method)
-    
-    return payment_method 
+        await db.commit() 

@@ -49,32 +49,6 @@ class AddressRead(AddressBase):
     
     model_config = {"from_attributes": True}
 
-# Payment Method Schemas
-class PaymentMethodBase(BaseModel):
-    payment_type: str
-    last_four: Optional[str] = None
-    expiry_month: Optional[int] = None
-    expiry_year: Optional[int] = None
-    brand: Optional[str] = None
-    is_default: bool = False
-
-class PaymentMethodCreate(BaseModel):
-    # We only need the payment method ID from Stripe
-    # All other details will be fetched from Stripe
-    stripe_payment_method_id: str
-    is_default: bool = False
-
-class PaymentMethodRead(PaymentMethodBase):
-    id: int
-    stripe_payment_method_id: str
-    created_at: datetime
-    updated_at: datetime
-    
-    model_config = {"from_attributes": True}
-
-class PaymentMethodUpdate(BaseModel):
-    is_default: Optional[bool] = None
-
 # User Schemas
 class UserRead(schemas.BaseUser[int]):
     id: int
@@ -85,7 +59,6 @@ class UserRead(schemas.BaseUser[int]):
     is_verified: bool = False
     registered_at: datetime
     addresses: Optional[List[AddressRead]] = None
-    payment_methods: Optional[List[PaymentMethodRead]] = None
     stripe_customer_id: Optional[str] = None
     
     model_config = {"from_attributes": True}
@@ -148,7 +121,6 @@ class ShippingRateRequest(BaseModel):
 class OrderCreate(BaseModel):
     items: List[OrderItemCreate]
     shipping_address_id: int
-    payment_method_id: Optional[str] = None
     shipping_method_id: str
 
 class OrderRead(OrderBase):
@@ -157,6 +129,7 @@ class OrderRead(OrderBase):
     total_amount: int
     payment_status: str
     stripe_payment_intent_id: Optional[str] = None
+    stripe_payment_intent_client_secret: Optional[str] = None
     printful_order_id: Optional[str] = None
     fulfillment_status: Optional[str] = None
     tracking_number: Optional[str] = None
@@ -173,14 +146,10 @@ class OrderRead(OrderBase):
 class OrderUpdate(BaseModel):
     status: Optional[str] = None
     shipping_address_id: int
-    payment_method_id: Optional[int] = None
     shipping_method_id: Optional[str] = None
+    force_update: bool = False  # For admin use to override security checks
 
 # Payment Schemas
-class PaymentIntentCreate(BaseModel):
-    order_id: int
-    payment_method_id: Optional[int] = None
-
 class PaymentIntentResponse(BaseModel):
     client_secret: str
     payment_intent_id: str

@@ -730,3 +730,78 @@ def parse_printful_address(address_text: str) -> Dict[str, str]:
         recipient["address2"] = address2
     
     return recipient 
+
+async def update_printful_order_async(
+    order_id: str,
+    recipient: Dict[str, Any],
+    store: Any = None,
+    db: AsyncSession = None,
+    related_order_id: int = None
+) -> Dict[str, Any]:
+    """
+    Update an existing order in Printful
+    
+    Currently only supports updating the recipient information.
+    
+    Args:
+        order_id: Printful order ID
+        recipient: Recipient information (address, etc.)
+        store: Printful store from get_printful_store_async
+        db: Database session
+        related_order_id: Related order ID for logging
+        
+    Returns:
+        Updated order data from Printful
+    """
+    # Get store if not provided
+    if not store:
+        store = await get_printful_store_async(db)
+    
+    # Prepare request data
+    request_data = {
+        "recipient": recipient
+    }
+    
+    # Endpoint for updating an order
+    endpoint = f"/orders/{order_id}"
+    
+    async with APICallTimer(
+        db=db,
+        service="printful",
+        endpoint=endpoint,
+        method="PUT",
+        request_data=request_data,
+        related_order_id=related_order_id
+    ) as timer:
+        try:
+            # Make API call to update the order
+            response = await make_printful_request(
+                method="PUT",
+                endpoint=endpoint,
+                data=request_data,
+                store=store
+            )
+            
+            # Update timer with response data
+            timer.response_data = response
+            timer.status_code = 200
+            
+            # Return the updated order data
+            return response.get("result", {})
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            
+            # Log error
+            if db:
+                await log_error(
+                    db=db,
+                    module="printful_client",
+                    function="update_printful_order_async",
+                    message=f"Error updating Printful order {order_id}: {str(e)}",
+                    level="ERROR",
+                    exception=e,
+                    related_order_id=related_order_id
+                )
+            
+            raise e 

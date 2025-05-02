@@ -13,6 +13,7 @@ from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, 
 from auth import current_active_user, current_superuser
 import printful_client
 import tax_service
+import stripe_client
 from utils.logging import log_error
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -281,7 +282,7 @@ async def create_order(
         total_amount=total_amount,
         shipping_address=shipping_address_text,
         shipping_address_id=order.shipping_address_id,
-        status="pending",
+        status="draft",
         payment_status="unpaid",
         tax_amount=tax_amount,
         tax_details=tax_details,
@@ -291,10 +292,6 @@ async def create_order(
         created_at=datetime.datetime.now(),
         updated_at=datetime.datetime.now()
     )
-    
-    # Add payment method if provided
-    if order.payment_method_id:
-        db_order.payment_method_id = order.payment_method_id
     
     db.add(db_order)
     await db.flush()  # Get ID without committing transaction
@@ -315,11 +312,11 @@ async def create_order(
         await db.commit()
         await db.refresh(db_order)
 
-        # Eagerly load items to avoid async lazy loading errors
+        # Important: This line ensures that all relationships are loaded before
+        # the session ends - DO NOT REMOVE or it will cause the MissingGreenlet error
         stmt = select(Order).options(
             selectinload(Order.items),
             selectinload(Order.address),
-            selectinload(Order.payment_method),
             selectinload(Order.user)
         ).where(Order.id == db_order.id)
         result = await db.execute(stmt)
@@ -370,10 +367,89 @@ async def create_order(
         # Set status to draft (never confirm here - this happens after payment)
         db_order.status = "draft"
         db_order.fulfillment_status = "draft"
-            
-        await db.commit()
-        # await db.refresh(db_order)
         
+        # Create a payment intent for this order
+        # Ensure user has a Stripe customer ID
+        if not user.stripe_customer_id:
+            # Create a customer in Stripe
+            try:
+                customer = await stripe_client.create_or_update_customer_async(
+                    email=user.email,
+                    name=user.full_name,
+                    db=db,
+                    metadata={"user_id": str(user.id)}
+                )
+                
+                # Update user with Stripe customer ID
+                user.stripe_customer_id = customer['id']
+                await db.commit()
+                await db.refresh(user)
+            except Exception as e:
+                await db.rollback()
+                await log_error(
+                    db=db,
+                    module="orders",
+                    function="create_order",
+                    message=f"Failed to create Stripe customer: {str(e)}",
+                    level="ERROR",
+                    exception=e
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Failed to create Stripe customer: {str(e)}"
+                )
+        
+        # Prepare metadata for the payment intent
+        metadata = {
+            "order_id": str(db_order.id),
+            "user_id": str(user.id)
+        }
+        
+        # Create payment intent
+        try:
+            payment_intent = await stripe_client.create_payment_intent_async(
+                amount=db_order.total_amount,
+                currency="usd",
+                customer_id=user.stripe_customer_id,
+                metadata=metadata,
+                db=db
+            )
+            
+            # Update order with payment intent details
+            db_order.stripe_payment_intent_id = payment_intent['id']
+            db_order.payment_status = "pending"
+            db_order.stripe_payment_intent_created_at = datetime.datetime.now()
+            db_order.stripe_payment_intent_client_secret = payment_intent['client_secret']
+            
+            await db.commit()
+            # WARNING: The next two operations must be kept together. First refresh the order,
+            # then immediately load all relationships with selectinload before the session ends.
+            # Removing either of these lines will cause a MissingGreenlet error!
+            await db.refresh(db_order)
+            
+            # Important: This line ensures that all relationships are loaded before
+            # the session ends - DO NOT REMOVE or it will cause the MissingGreenlet error
+            stmt = select(Order).options(
+                selectinload(Order.items),
+                selectinload(Order.address),
+                selectinload(Order.user)
+            ).where(Order.id == db_order.id)
+            result = await db.execute(stmt)
+            db_order = result.scalars().first()
+
+            return OrderRead.from_orm(db_order)
+        except Exception as e:
+            await log_error(
+                db=db,
+                module="orders",
+                function="create_order",
+                message=f"Failed to create payment intent: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=db_order.id
+            )
+            # We'll continue without a payment intent if there's an error
+            
         return OrderRead.from_orm(db_order)
     except Exception as e:
         await db.rollback()
@@ -397,8 +473,7 @@ async def get_user_orders(
 ):
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.user_id == user.id)
     result = await db.execute(stmt)
     orders = result.scalars().all()
@@ -412,8 +487,7 @@ async def get_order(
 ):
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(
         and_(
             Order.id == order_id,
@@ -441,8 +515,7 @@ async def update_order(
     # Only allow users to update their own orders
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(
         and_(
             Order.id == order_id,
@@ -458,9 +531,46 @@ async def update_order(
             detail="Order not found"
         )
     
-    # Users can only update shipping address, not status
+    # Prevent modification of orders with pending or paid payment status
+    if order.payment_status in ['pending', 'paid']:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot modify order with payment status '{order.payment_status}'"
+        )
+    
+    # Track if we need to update Printful
+    update_printful = False
+    # Track if we need to recalculate totals
+    recalculate_totals = False
+    # Store original values for potential rollback
+    original_address_id = order.shipping_address_id
+    original_shipping_address = order.shipping_address
+    original_shipping_method_id = order.shipping_method_id
+    original_shipping_method = order.shipping_method
+    original_total = order.total_amount
+    original_tax_amount = order.tax_amount
+    original_shipping_cost = order.shipping_cost
+    
+    # Check if any changes might affect the order total
+    total_affecting_changes = (
+        order_update.shipping_address_id is not None or 
+        order_update.shipping_address is not None or
+        order_update.shipping_method_id is not None
+    )
+    
+    # If any changes affect the order total, nullify the payment intent reference
+    if total_affecting_changes:
+        # Reset payment intent references
+        order.stripe_payment_intent_id = None
+        order.stripe_payment_intent_created_at = None
+        order.stripe_payment_intent_client_secret = None
+        order.payment_status = "unpaid"
+        recalculate_totals = True
+        
+    # Users can only update shipping address and shipping method, not status
     if order_update.shipping_address is not None:
         order.shipping_address = order_update.shipping_address
+        update_printful = True
     
     # Users can update shipping_address_id
     if order_update.shipping_address_id is not None:
@@ -490,9 +600,369 @@ async def update_order(
             + f"\n{address.country}"
         )
         order.shipping_address = shipping_address_text
+        update_printful = True
     
+    # Users can update shipping method
+    if order_update.shipping_method_id is not None:
+        # Verify shipping method is valid and get updated rate
+        # We need the address details for shipping calculation
+        address_id = order.shipping_address_id
+        stmt = select(Address).where(Address.id == address_id)
+        result = await db.execute(stmt)
+        address = result.scalars().first()
+        
+        if not address:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Shipping address not found for order"
+            )
+        
+        # Get Printful store
+        store = await printful_client.get_printful_store_async(db)
+        
+        # Prepare recipient info for shipping calculation
+        recipient = {
+            "name": address.name,
+            "address1": address.line1,
+            "address2": address.line2,
+            "city": address.city,
+            "state_code": address.state,
+            "country_code": address.country,
+            "zip": address.postal_code
+        }
+        
+        # Get order items for shipping calculation
+        stmt = select(OrderItem).where(OrderItem.order_id == order.id)
+        result = await db.execute(stmt)
+        order_items = result.scalars().all()
+        
+        # Prepare items for shipping calculation
+        shipping_items = []
+        for item in order_items:
+            shipping_items.append({
+                "variant_id": item.variant_id,
+                "quantity": item.quantity,
+                "external_variant_id": getattr(item, 'external_variant_id', None)
+            })
+        
+        # Fetch shipping rates
+        shipping_rates = await printful_client.fetch_shipping_rates_async(
+            recipient=recipient,
+            items=shipping_items,
+            store=store,
+            db=db,
+            related_order_id=order.id
+        )
+        
+        # Find the selected shipping method
+        selected_shipping = next(
+            (rate for rate in shipping_rates if rate.get("id") == order_update.shipping_method_id),
+            None
+        )
+        
+        if not selected_shipping:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid shipping method ID: {order_update.shipping_method_id}"
+            )
+        
+        # Update shipping method and cost
+        order.shipping_method_id = order_update.shipping_method_id
+        order.shipping_method = selected_shipping.get("name", "Standard Shipping")
+        old_shipping_cost = order.shipping_cost or 0
+        new_shipping_cost = int(float(selected_shipping.get("rate", "0")) * 100)  # Convert to cents
+        order.shipping_cost = new_shipping_cost
+        
+        # Adjust the total amount
+        if not recalculate_totals:  # If we'll recalculate the whole total later, skip this adjustment
+            order.total_amount = order.total_amount - old_shipping_cost + new_shipping_cost
+        
+        update_printful = True
+    
+    # If we need to recalculate totals (taxes and/or shipping)
+    if recalculate_totals:
+        # First get the base total from items (excluding tax and shipping)
+        stmt = select(OrderItem).where(OrderItem.order_id == order.id)
+        result = await db.execute(stmt)
+        order_items = result.scalars().all()
+        
+        base_total = sum(item.unit_price * item.quantity for item in order_items)
+        
+        # Get address for tax and shipping calculations
+        stmt = select(Address).where(Address.id == order.shipping_address_id)
+        result = await db.execute(stmt)
+        address = result.scalars().first()
+        
+        if not address:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, 
+                detail="Shipping address not found for order"
+            )
+        
+        # Prepare recipient for calculations
+        recipient = {
+            "name": address.name,
+            "address1": address.line1,
+            "address2": address.line2,
+            "city": address.city,
+            "state_code": address.state,
+            "country_code": address.country,
+            "zip": address.postal_code
+        }
+        
+        # Recalculate taxes
+        tax_amount = 0
+        tax_details = None
+        
+        try:
+            # Prepare items for tax calculation
+            tax_items = []
+            for item in order_items:
+                tax_items.append({
+                    "variant_id": item.variant_id,
+                    "quantity": item.quantity,
+                    "retail_price": str(item.unit_price / 100),  # Convert cents to dollars
+                    "source": "printful"  # All items from Printful for now
+                })
+            
+            # Calculate taxes
+            tax_calculator = tax_service.CompositeTaxCalculator()
+            tax_result = await tax_calculator.calculate_order_taxes(
+                items=tax_items,
+                recipient=recipient,
+                db=db,
+                related_order_id=order.id
+            )
+            
+            # Update tax information
+            tax_amount = tax_result["tax_amount"]
+            tax_details = tax_result
+            order.tax_amount = tax_amount
+            order.tax_details = tax_details
+        except Exception as e:
+            # Log the error but proceed with order update
+            await log_error(
+                db=db,
+                module="orders",
+                function="update_order",
+                message=f"Error calculating taxes: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=order.id
+            )
+            # Keep existing tax amount if calculation fails
+            tax_amount = order.tax_amount
+        
+        # Recalculate shipping cost if not already updated
+        shipping_cost = order.shipping_cost or 0
+        if order_update.shipping_method_id is None:
+            # Get Printful store
+            store = await printful_client.get_printful_store_async(db)
+            
+            # Prepare items for shipping calculation
+            shipping_items = []
+            for item in order_items:
+                shipping_items.append({
+                    "variant_id": item.variant_id,
+                    "quantity": item.quantity,
+                    "external_variant_id": getattr(item, 'external_variant_id', None)
+                })
+            
+            # Fetch shipping rates
+            try:
+                shipping_rates = await printful_client.fetch_shipping_rates_async(
+                    recipient=recipient,
+                    items=shipping_items,
+                    store=store,
+                    db=db,
+                    related_order_id=order.id
+                )
+                
+                # Find the current shipping method
+                selected_shipping = next(
+                    (rate for rate in shipping_rates if rate.get("id") == order.shipping_method_id),
+                    None
+                )
+                
+                if selected_shipping:
+                    shipping_cost = int(float(selected_shipping.get("rate", "0")) * 100)  # Convert to cents
+                    order.shipping_cost = shipping_cost
+                else:
+                    # If shipping method not found, find the cheapest
+                    if shipping_rates:
+                        cheapest_shipping = min(shipping_rates, key=lambda x: float(x.get('rate', '999999')))
+                        shipping_cost = int(float(cheapest_shipping.get("rate", "0")) * 100)
+                        order.shipping_cost = shipping_cost
+                        order.shipping_method_id = cheapest_shipping.get("id")
+                        order.shipping_method = cheapest_shipping.get("name", "Standard Shipping")
+            except Exception as e:
+                # Log the error but proceed with order update
+                await log_error(
+                    db=db,
+                    module="orders",
+                    function="update_order",
+                    message=f"Error calculating shipping: {str(e)}",
+                    level="ERROR",
+                    exception=e,
+                    related_order_id=order.id
+                )
+                # Keep existing shipping cost if calculation fails
+                shipping_cost = order.shipping_cost or 0
+        
+        # Update total amount
+        order.total_amount = base_total + tax_amount + shipping_cost
+    
+    # Commit the changes to the database
     await db.commit()
     await db.refresh(order)
+    
+    # Update Printful if needed and if there's a Printful order ID
+    if update_printful and order.printful_order_id:
+        try:
+            # Get the Printful store
+            store = await printful_client.get_printful_store_async(db)
+            
+            # Parse the shipping address for Printful
+            recipient = printful_client.parse_printful_address(order.shipping_address)
+            
+            # Add email to recipient if user has one
+            recipient["email"] = user.email
+            
+            # Update the order in Printful
+            updated_printful_order = await printful_client.update_printful_order_async(
+                order_id=order.printful_order_id,
+                recipient=recipient,
+                store=store,
+                db=db,
+                related_order_id=order.id
+            )
+            
+            # If update fails, revert the local changes
+            if not updated_printful_order:
+                order.shipping_address_id = original_address_id
+                order.shipping_address = original_shipping_address
+                order.shipping_method_id = original_shipping_method_id
+                order.shipping_method = original_shipping_method
+                order.total_amount = original_total
+                order.tax_amount = original_tax_amount
+                order.shipping_cost = original_shipping_cost
+                await db.commit()
+                await db.refresh(order)
+                
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to update order in Printful. Changes have been reverted."
+                )
+                
+        except Exception as e:
+            # If there's an error, revert the local changes
+            order.shipping_address_id = original_address_id
+            order.shipping_address = original_shipping_address
+            order.shipping_method_id = original_shipping_method_id
+            order.shipping_method = original_shipping_method
+            order.total_amount = original_total
+            order.tax_amount = original_tax_amount
+            order.shipping_cost = original_shipping_cost
+            await db.commit()
+            await db.refresh(order)
+            
+            # Log the error
+            await log_error(
+                db=db,
+                module="orders",
+                function="update_order",
+                message=f"Error updating order in Printful: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=order.id
+            )
+            
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to update order in Printful: {str(e)}"
+            )
+    
+    # Create a new payment intent for the updated order
+    # Only create a new payment intent if there isn't one already
+    if (order.stripe_payment_intent_id is None and order.payment_status != 'paid'):
+        try:
+            # Ensure user has a Stripe customer ID
+            if not user.stripe_customer_id:
+                # Create a customer in Stripe
+                try:
+                    customer = await stripe_client.create_or_update_customer_async(
+                        email=user.email,
+                        name=user.full_name,
+                        db=db,
+                        metadata={"user_id": str(user.id)}
+                    )
+                    
+                    # Update user with Stripe customer ID
+                    user.stripe_customer_id = customer['id']
+                    await db.commit()
+                    await db.refresh(user)
+                except Exception as e:
+                    await log_error(
+                        db=db,
+                        module="orders",
+                        function="update_order",
+                        message=f"Failed to create Stripe customer: {str(e)}",
+                        level="ERROR",
+                        exception=e,
+                        related_order_id=order.id
+                    )
+                    # Continue without creating a payment intent
+                    return OrderRead.from_orm(order)
+            
+            # Prepare metadata for the payment intent
+            metadata = {
+                "order_id": str(order.id),
+                "user_id": str(user.id)
+            }
+            
+            # Create payment intent
+            payment_intent = await stripe_client.create_payment_intent_async(
+                amount=order.total_amount,
+                currency="usd",
+                customer_id=user.stripe_customer_id,
+                metadata=metadata,
+                db=db
+            )
+            
+            # Update order with payment intent details
+            order.stripe_payment_intent_id = payment_intent['id']
+            order.payment_status = "pending"
+            order.stripe_payment_intent_created_at = datetime.datetime.now()
+            order.stripe_payment_intent_client_secret = payment_intent['client_secret']
+            
+            await db.commit()
+            # WARNING: The next two operations must be kept together. First refresh the order,
+            # then immediately load all relationships with selectinload before the session ends.
+            # Removing either of these lines will cause a MissingGreenlet error!
+            await db.refresh(order)
+            
+            # Important: This line ensures that all relationships are loaded before
+            # the session ends - DO NOT REMOVE or it will cause the MissingGreenlet error
+            stmt = select(Order).options(
+                selectinload(Order.items),
+                selectinload(Order.address),
+                selectinload(Order.user)
+            ).where(Order.id == order.id)
+            result = await db.execute(stmt)
+            order = result.scalars().first()
+
+            return OrderRead.from_orm(order)
+        except Exception as e:
+            await log_error(
+                db=db,
+                module="orders",
+                function="update_order",
+                message=f"Failed to create payment intent: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=order.id
+            )
+            # We'll continue without a payment intent if there's an error
     
     return OrderRead.from_orm(order)
 
@@ -504,8 +974,7 @@ async def get_all_orders(
     # Admin-only endpoint to get all orders
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     )
     result = await db.execute(stmt)
     orders = result.scalars().all()
@@ -521,8 +990,7 @@ async def admin_update_order(
     # Admin endpoint to update any order
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
@@ -533,12 +1001,51 @@ async def admin_update_order(
             detail="Order not found"
         )
     
+    # For security, even admins should be warned about changing orders with payments
+    if order.payment_status in ['pending', 'paid'] and not order_update.force_update:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot modify order with payment status '{order.payment_status}'. Use force_update=true to override."
+        )
+    
+    # Track if we need to update Printful and original values for potential rollback
+    update_printful = False
+    recalculate_totals = False
+    original_address_id = order.shipping_address_id
+    original_shipping_address = order.shipping_address
+    original_shipping_method_id = order.shipping_method_id
+    original_shipping_method = order.shipping_method
+    original_status = order.status
+    original_total = order.total_amount
+    original_tax_amount = order.tax_amount
+    original_shipping_cost = order.shipping_cost
+    
+    # Check if any changes might affect the order total
+    total_affecting_changes = (
+        order_update.shipping_address_id is not None or 
+        order_update.shipping_address is not None or
+        order_update.shipping_method_id is not None
+    )
+    
+    # If any changes affect the order total, nullify the payment intent reference
+    if total_affecting_changes:
+        # Only reset payment references if not using force_update
+        if not order_update.force_update:
+            order.stripe_payment_intent_id = None
+            order.stripe_payment_intent_created_at = None
+            order.stripe_payment_intent_client_secret = None
+            order.payment_status = "unpaid"
+            recalculate_totals = True
+    
     # Admins can update status and shipping address
     if order_update.status is not None:
+        # Status changes might need special handling in Printful
         order.status = order_update.status
+        update_printful = True
     
     if order_update.shipping_address is not None:
         order.shipping_address = order_update.shipping_address
+        update_printful = True
         
     if order_update.shipping_address_id is not None:
         stmt = select(Address).where(Address.id == order_update.shipping_address_id)
@@ -552,9 +1059,395 @@ async def admin_update_order(
             )
         
         order.shipping_address_id = address.id
+        
+        # Update shipping_address text
+        shipping_address_text = (
+            f"{address.name}\n"
+            f"{address.line1}"
+            + (f"\n{address.line2}" if address.line2 else "")
+            + f"\n{address.city}, {address.state} {address.postal_code}"
+            + f"\n{address.country}"
+        )
+        order.shipping_address = shipping_address_text
+        update_printful = True
+
+    # Admin can update shipping method
+    if order_update.shipping_method_id is not None:
+        # Verify shipping method is valid and get updated rate
+        # We need the address details for shipping calculation
+        address_id = order.shipping_address_id
+        stmt = select(Address).where(Address.id == address_id)
+        result = await db.execute(stmt)
+        address = result.scalars().first()
+        
+        if not address:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Shipping address not found for order"
+            )
+        
+        # Get Printful store
+        store = await printful_client.get_printful_store_async(db)
+        
+        # Prepare recipient info for shipping calculation
+        recipient = {
+            "name": address.name,
+            "address1": address.line1,
+            "address2": address.line2,
+            "city": address.city,
+            "state_code": address.state,
+            "country_code": address.country,
+            "zip": address.postal_code
+        }
+        
+        # Get order items for shipping calculation
+        stmt = select(OrderItem).where(OrderItem.order_id == order.id)
+        result = await db.execute(stmt)
+        order_items = result.scalars().all()
+        
+        # Prepare items for shipping calculation
+        shipping_items = []
+        for item in order_items:
+            shipping_items.append({
+                "variant_id": item.variant_id,
+                "quantity": item.quantity,
+                "external_variant_id": getattr(item, 'external_variant_id', None)
+            })
+        
+        # Fetch shipping rates
+        shipping_rates = await printful_client.fetch_shipping_rates_async(
+            recipient=recipient,
+            items=shipping_items,
+            store=store,
+            db=db,
+            related_order_id=order.id
+        )
+        
+        # Find the selected shipping method
+        selected_shipping = next(
+            (rate for rate in shipping_rates if rate.get("id") == order_update.shipping_method_id),
+            None
+        )
+        
+        if not selected_shipping:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid shipping method ID: {order_update.shipping_method_id}"
+            )
+        
+        # Update shipping method and cost
+        order.shipping_method_id = order_update.shipping_method_id
+        order.shipping_method = selected_shipping.get("name", "Standard Shipping")
+        old_shipping_cost = order.shipping_cost or 0
+        new_shipping_cost = int(float(selected_shipping.get("rate", "0")) * 100)  # Convert to cents
+        order.shipping_cost = new_shipping_cost
+        
+        # Adjust the total amount
+        if not recalculate_totals:  # If we'll recalculate the whole total later, skip this adjustment
+            order.total_amount = order.total_amount - old_shipping_cost + new_shipping_cost
+        
+        update_printful = True
     
+    # If we need to recalculate totals (taxes and/or shipping)
+    if recalculate_totals:
+        # First get the base total from items (excluding tax and shipping)
+        stmt = select(OrderItem).where(OrderItem.order_id == order.id)
+        result = await db.execute(stmt)
+        order_items = result.scalars().all()
+        
+        base_total = sum(item.unit_price * item.quantity for item in order_items)
+        
+        # Get address for tax and shipping calculations
+        stmt = select(Address).where(Address.id == order.shipping_address_id)
+        result = await db.execute(stmt)
+        address = result.scalars().first()
+        
+        if not address:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, 
+                detail="Shipping address not found for order"
+            )
+        
+        # Prepare recipient for calculations
+        recipient = {
+            "name": address.name,
+            "address1": address.line1,
+            "address2": address.line2,
+            "city": address.city,
+            "state_code": address.state,
+            "country_code": address.country,
+            "zip": address.postal_code
+        }
+        
+        # Recalculate taxes
+        tax_amount = 0
+        tax_details = None
+        
+        try:
+            # Prepare items for tax calculation
+            tax_items = []
+            for item in order_items:
+                tax_items.append({
+                    "variant_id": item.variant_id,
+                    "quantity": item.quantity,
+                    "retail_price": str(item.unit_price / 100),  # Convert cents to dollars
+                    "source": "printful"  # All items from Printful for now
+                })
+            
+            # Calculate taxes
+            tax_calculator = tax_service.CompositeTaxCalculator()
+            tax_result = await tax_calculator.calculate_order_taxes(
+                items=tax_items,
+                recipient=recipient,
+                db=db,
+                related_order_id=order.id
+            )
+            
+            # Update tax information
+            tax_amount = tax_result["tax_amount"]
+            tax_details = tax_result
+            order.tax_amount = tax_amount
+            order.tax_details = tax_details
+        except Exception as e:
+            # Log the error but proceed with order update
+            await log_error(
+                db=db,
+                module="orders",
+                function="admin_update_order",
+                message=f"Error calculating taxes: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=order.id
+            )
+            # Keep existing tax amount if calculation fails
+            tax_amount = order.tax_amount
+        
+        # Recalculate shipping cost if not already updated
+        shipping_cost = order.shipping_cost or 0
+        if order_update.shipping_method_id is None:
+            # Get Printful store
+            store = await printful_client.get_printful_store_async(db)
+            
+            # Prepare items for shipping calculation
+            shipping_items = []
+            for item in order_items:
+                shipping_items.append({
+                    "variant_id": item.variant_id,
+                    "quantity": item.quantity,
+                    "external_variant_id": getattr(item, 'external_variant_id', None)
+                })
+            
+            # Fetch shipping rates
+            try:
+                shipping_rates = await printful_client.fetch_shipping_rates_async(
+                    recipient=recipient,
+                    items=shipping_items,
+                    store=store,
+                    db=db,
+                    related_order_id=order.id
+                )
+                
+                # Find the current shipping method
+                selected_shipping = next(
+                    (rate for rate in shipping_rates if rate.get("id") == order.shipping_method_id),
+                    None
+                )
+                
+                if selected_shipping:
+                    shipping_cost = int(float(selected_shipping.get("rate", "0")) * 100)  # Convert to cents
+                    order.shipping_cost = shipping_cost
+                else:
+                    # If shipping method not found, find the cheapest
+                    if shipping_rates:
+                        cheapest_shipping = min(shipping_rates, key=lambda x: float(x.get('rate', '999999')))
+                        shipping_cost = int(float(cheapest_shipping.get("rate", "0")) * 100)
+                        order.shipping_cost = shipping_cost
+                        order.shipping_method_id = cheapest_shipping.get("id")
+                        order.shipping_method = cheapest_shipping.get("name", "Standard Shipping")
+            except Exception as e:
+                # Log the error but proceed with order update
+                await log_error(
+                    db=db,
+                    module="orders",
+                    function="admin_update_order",
+                    message=f"Error calculating shipping: {str(e)}",
+                    level="ERROR",
+                    exception=e,
+                    related_order_id=order.id
+                )
+                # Keep existing shipping cost if calculation fails
+                shipping_cost = order.shipping_cost or 0
+        
+        # Update total amount
+        order.total_amount = base_total + tax_amount + shipping_cost
+    
+    # Commit the changes to the database
     await db.commit()
     await db.refresh(order)
+    
+    # Update Printful if needed and if there's a Printful order ID
+    if update_printful and order.printful_order_id:
+        try:
+            # Get the user information for the order
+            stmt = select(User).where(User.id == order.user_id)
+            result = await db.execute(stmt)
+            order_user = result.scalars().first()
+            
+            # Get the Printful store
+            store = await printful_client.get_printful_store_async(db)
+            
+            # Parse the shipping address for Printful
+            recipient = printful_client.parse_printful_address(order.shipping_address)
+            
+            # Add email to recipient if user has one
+            if order_user and order_user.email:
+                recipient["email"] = order_user.email
+            
+            # Update the order in Printful
+            updated_printful_order = await printful_client.update_printful_order_async(
+                order_id=order.printful_order_id,
+                recipient=recipient,
+                store=store,
+                db=db,
+                related_order_id=order.id
+            )
+            
+            # If update fails, revert the local changes
+            if not updated_printful_order:
+                order.shipping_address_id = original_address_id
+                order.shipping_address = original_shipping_address
+                order.shipping_method_id = original_shipping_method_id
+                order.shipping_method = original_shipping_method
+                order.status = original_status
+                order.total_amount = original_total
+                order.tax_amount = original_tax_amount
+                order.shipping_cost = original_shipping_cost
+                await db.commit()
+                await db.refresh(order)
+                
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to update order in Printful. Changes have been reverted."
+                )
+                
+        except Exception as e:
+            # If there's an error, revert the local changes
+            order.shipping_address_id = original_address_id
+            order.shipping_address = original_shipping_address
+            order.shipping_method_id = original_shipping_method_id
+            order.shipping_method = original_shipping_method
+            order.status = original_status
+            order.total_amount = original_total
+            order.tax_amount = original_tax_amount
+            order.shipping_cost = original_shipping_cost
+            await db.commit()
+            await db.refresh(order)
+            
+            # Log the error
+            await log_error(
+                db=db,
+                module="orders",
+                function="admin_update_order",
+                message=f"Error updating order in Printful: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=order.id
+            )
+            
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to update order in Printful: {str(e)}"
+            )
+    
+    # Create a new payment intent for the updated order
+    # Only create a new payment intent if there isn't one already and we're not forcing an update
+    if (order.stripe_payment_intent_id is None and order.payment_status != 'paid' and not order_update.force_update):
+        try:
+            # Get the user information for the order
+            stmt = select(User).where(User.id == order.user_id)
+            result = await db.execute(stmt)
+            order_user = result.scalars().first()
+            
+            if not order_user:
+                raise ValueError("User not found for order")
+            
+            # Ensure user has a Stripe customer ID
+            if not order_user.stripe_customer_id:
+                # Create a customer in Stripe
+                try:
+                    customer = await stripe_client.create_or_update_customer_async(
+                        email=order_user.email,
+                        name=order_user.full_name,
+                        db=db,
+                        metadata={"user_id": str(order_user.id)}
+                    )
+                    
+                    # Update user with Stripe customer ID
+                    order_user.stripe_customer_id = customer['id']
+                    await db.commit()
+                    await db.refresh(order_user)
+                except Exception as e:
+                    await log_error(
+                        db=db,
+                        module="orders",
+                        function="admin_update_order",
+                        message=f"Failed to create Stripe customer: {str(e)}",
+                        level="ERROR",
+                        exception=e,
+                        related_order_id=order.id
+                    )
+                    # Continue without creating a payment intent
+                    return OrderRead.from_orm(order)
+            
+            # Prepare metadata for the payment intent
+            metadata = {
+                "order_id": str(order.id),
+                "user_id": str(order_user.id)
+            }
+            
+            # Create payment intent
+            payment_intent = await stripe_client.create_payment_intent_async(
+                amount=order.total_amount,
+                currency="usd",
+                customer_id=order_user.stripe_customer_id,
+                metadata=metadata,
+                db=db
+            )
+            
+            # Update order with payment intent details
+            order.stripe_payment_intent_id = payment_intent['id']
+            order.payment_status = "pending"
+            order.stripe_payment_intent_created_at = datetime.datetime.now()
+            order.stripe_payment_intent_client_secret = payment_intent['client_secret']
+            
+            await db.commit()
+            # WARNING: The next two operations must be kept together. First refresh the order,
+            # then immediately load all relationships with selectinload before the session ends.
+            # Removing either of these lines will cause a MissingGreenlet error!
+            await db.refresh(order)
+            
+            # Important: This line ensures that all relationships are loaded before
+            # the session ends - DO NOT REMOVE or it will cause the MissingGreenlet error
+            stmt = select(Order).options(
+                selectinload(Order.items),
+                selectinload(Order.address),
+                selectinload(Order.user)
+            ).where(Order.id == order.id)
+            result = await db.execute(stmt)
+            order = result.scalars().first()
+
+            return OrderRead.from_orm(order)
+        except Exception as e:
+            await log_error(
+                db=db,
+                module="orders",
+                function="admin_update_order",
+                message=f"Failed to create payment intent: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=order.id
+            )
+            # We'll continue without a payment intent if there's an error
     
     return OrderRead.from_orm(order)
 
@@ -566,14 +1459,20 @@ async def delete_order(
 ):
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
     
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+    
+    # Prevent deletion of orders with active payments
+    if order.payment_status in ['pending', 'paid']:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot delete order with payment status '{order.payment_status}'"
+        )
     
     # Delete the order (cascade delete should handle order items)
     await db.delete(order)
@@ -596,8 +1495,7 @@ async def cancel_order(
     # Get the order
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(
         and_(
             Order.id == order_id,
@@ -676,8 +1574,7 @@ async def admin_cancel_order(
     # Get the order (admin can cancel any order)
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()

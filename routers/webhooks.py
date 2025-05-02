@@ -38,8 +38,7 @@ async def handle_printful_webhook(
             # Find corresponding order in our system
             stmt = select(Order).options(
                 selectinload(Order.items),
-                selectinload(Order.address),
-                selectinload(Order.payment_method)
+                selectinload(Order.address)
             ).where(Order.printful_order_id == printful_order_id)
             result = await db.execute(stmt)
             order = result.scalars().first()
@@ -120,8 +119,7 @@ async def handle_package_shipped(data: Dict[str, Any], db: AsyncSession):
     # Find the order in our database
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.printful_order_id == str(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
@@ -172,8 +170,7 @@ async def handle_package_returned(data: Dict[str, Any], db: AsyncSession):
     # Find the order in our database
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.printful_order_id == str(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
@@ -210,8 +207,7 @@ async def handle_order_failed(data: Dict[str, Any], db: AsyncSession):
     # Find the order in our database
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.printful_order_id == str(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
@@ -261,8 +257,7 @@ async def handle_order_canceled(data: Dict[str, Any], db: AsyncSession):
     # Find the order in our database
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address),
-        selectinload(Order.payment_method)
+        selectinload(Order.address)
     ).where(Order.printful_order_id == str(order_id))
     result = await db.execute(stmt)
     order = result.scalars().first()
