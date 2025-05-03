@@ -53,7 +53,7 @@ from sqlalchemy.orm import selectinload
 
 from db import get_db, User, Order, OrderItem, Address
 from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption
-from auth import current_active_user, current_superuser
+from auth import current_active_user, current_superuser, current_verified_user
 import printful_client
 import tax_service
 import stripe_client
@@ -65,7 +65,7 @@ router = APIRouter(prefix="/orders", tags=["orders"])
 @router.post("/shipping-rates", response_model=List[ShippingOption])
 async def get_shipping_rates(
     shipping_request: ShippingRateRequest,
-    user: User = Depends(current_active_user),
+    user: User = Depends(current_verified_user),
     db: AsyncSession = Depends(get_db)
 ):
     """Get available shipping options for a given address and items"""
@@ -141,7 +141,7 @@ async def get_shipping_rates(
 @router.post("/", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
 async def create_order(
     order: OrderCreate,
-    user: User = Depends(current_active_user),
+    user: User = Depends(current_verified_user),
     db: AsyncSession = Depends(get_db)
 ):
     # Validate shipping_method_id is provided
@@ -515,7 +515,7 @@ async def create_order(
 
 @router.get("/", response_model=List[OrderRead])
 async def get_user_orders(
-    user: User = Depends(current_active_user),
+    user: User = Depends(current_verified_user),
     db: AsyncSession = Depends(get_db)
 ):
     stmt = select(Order).options(
@@ -529,7 +529,7 @@ async def get_user_orders(
 @router.get("/{order_id}", response_model=OrderRead)
 async def get_order(
     order_id: int,
-    user: User = Depends(current_active_user),
+    user: User = Depends(current_verified_user),
     db: AsyncSession = Depends(get_db)
 ):
     stmt = select(Order).options(
@@ -556,7 +556,7 @@ async def get_order(
 async def update_order(
     order_id: int,
     order_update: OrderUpdate,
-    user: User = Depends(current_active_user),
+    user: User = Depends(current_verified_user),
     db: AsyncSession = Depends(get_db)
 ):
     # Only allow users to update their own orders
@@ -1546,7 +1546,7 @@ async def delete_order(
 @router.post("/{order_id}/cancel", response_model=OrderRead)
 async def cancel_order(
     order_id: int,
-    user: User = Depends(current_active_user),
+    user: User = Depends(current_verified_user),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -1576,14 +1576,14 @@ async def cancel_order(
     
     # Check if the order has a Printful ID
     if not order.printful_order_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Order has not been submitted to Printful"
-        )
-    
+        # Locally cancel the order if it was never submitted to Printful
+        order.status = "canceled"
+        order.fulfillment_status = "canceled"
+        order.updated_at = datetime.datetime.now()
+        await db.commit()
+        await db.refresh(order)
+        return OrderRead.from_orm(order)
     # Check if the order is in a cancellable state
-    # Orders can only be canceled if they are in 'draft', 'pending', or 'processing' state
-    # Orders that are 'fulfilled', 'shipped', or 'canceled' already cannot be canceled
     if order.fulfillment_status in ["fulfilled", "shipped", "canceled", "returned"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1650,11 +1650,13 @@ async def admin_cancel_order(
     
     # Check if the order has a Printful ID
     if not order.printful_order_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Order has not been submitted to Printful"
-        )
-    
+        # Locally cancel the order if it was never submitted to Printful
+        order.status = "canceled"
+        order.fulfillment_status = "canceled"
+        order.updated_at = datetime.datetime.now()
+        await db.commit()
+        await db.refresh(order)
+        return OrderRead.from_orm(order)
     # Check if the order is in a cancellable state
     if order.fulfillment_status in ["fulfilled", "shipped", "canceled", "returned"]:
         raise HTTPException(

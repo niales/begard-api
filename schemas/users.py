@@ -1,6 +1,6 @@
 from typing import List, Optional, Dict, Any
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, Field, validator, ConfigDict
+from pydantic import BaseModel, EmailStr, Field, validator, ConfigDict, field_validator
 
 from fastapi_users import schemas
 
@@ -104,6 +104,21 @@ class OrderItemRead(OrderItemBase):
     product_data: Optional[Dict[str, Any]] = None
     
     model_config = {"from_attributes": True}
+
+    @field_validator('product_data', mode='before')
+    @classmethod
+    def ensure_product_data_dict(cls, v):
+        if isinstance(v, dict) or v is None:
+            return v
+        if isinstance(v, str):
+            if v.strip() == '':
+                return {}
+            import json
+            try:
+                return json.loads(v)
+            except Exception:
+                return {}
+        return {}
 
 class OrderBase(BaseModel):
     shipping_address: Optional[str] = None
