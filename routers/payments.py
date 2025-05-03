@@ -257,7 +257,10 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
         # In a real implementation, you'd let the user choose a shipping method
         shipping_rates = await printful_client.fetch_shipping_rates_async(
             recipient=recipient,
-            items=[{"variant_id": int(item.variant_id), "quantity": item.quantity} for item in order_items],
+            items=[{
+                "variant_id": int(item.variant_id), 
+                "quantity": item.quantity, 
+                "external_variant_id": item.external_variant_id if item.external_variant_id else None} for item in order_items],
             store=store,
             db=db,
             related_order_id=order.id

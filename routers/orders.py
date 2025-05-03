@@ -1,3 +1,46 @@
+"""
+Order Status Reference:
+
+Order Status (status):
+- draft: Initial state, order created but not fulfilled
+- processing: Order is being processed by Printful
+- on_hold: Order is on hold (e.g., payment discrepancy)
+- failed: Order processing failed
+- canceled: Order was canceled
+- returned: Order was returned by customer
+
+Payment Status (payment_status):
+- unpaid: No payment received
+- pending: Payment intent created but not completed
+- paid: Payment successfully completed
+- failed: Payment attempt failed
+- refunded: Payment was refunded
+- discrepancy: Payment amount doesn't match order amount
+
+Fulfillment Status (fulfillment_status):
+- draft: Not yet sent to fulfillment
+- pending: In fulfillment process
+- fulfilled: Fulfillment completed
+- shipped: Order has been shipped
+- canceled: Fulfillment was canceled
+- returned: Order was returned
+- failed: Fulfillment failed
+
+Status Flow:
+1. New order created -> status: draft, payment_status: unpaid, fulfillment_status: draft
+2. Payment intent created -> payment_status: pending
+3. Payment completed -> payment_status: paid
+4. Order sent to fulfillment -> status: processing, fulfillment_status: pending
+5. Order fulfilled -> fulfillment_status: fulfilled
+6. Order shipped -> fulfillment_status: shipped
+
+Modifiable States:
+- Orders can be modified when:
+  * payment_status is: unpaid, pending, failed
+  * fulfillment_status is: draft, failed
+- Admins can override these restrictions with force_update=true
+"""
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_
@@ -57,7 +100,7 @@ async def get_shipping_rates(
     items = []
     for item in shipping_request.items:
         item_dict = {
-            "variant_id": item.variant_id,  # Keep as string
+            "variant_id": str(item.variant_id),  # Convert to string for consistency
             "quantity": item.quantity
         }
         if item.external_variant_id:
@@ -75,7 +118,11 @@ async def get_shipping_rates(
     # Fetch shipping rates from Printful
     shipping_rates = await printful_client.fetch_shipping_rates_async(
         recipient=recipient,
-        items=items,
+        items=[{
+            "variant_id": int(item.variant_id),  # Convert to integer for Printful API
+            "quantity": item.quantity,
+            "external_variant_id": item.external_variant_id if item.external_variant_id else None
+        } for item in shipping_request.items],
         store=store,
         db=db
     )
@@ -153,7 +200,7 @@ async def create_order(
             # Add to verified items list
             verified_items.append({
                 "product_id": item.product_id,
-                "variant_id": item.variant_id,
+                "variant_id": str(variant_id_int),  # Store as string in database
                 "external_variant_id": item.external_variant_id,  # Store external_variant_id
                 "quantity": item.quantity,
                 "unit_price": variant_price
@@ -237,7 +284,7 @@ async def create_order(
     shipping_items = []
     for item in verified_items:
         shipping_items.append({
-            "variant_id": item["variant_id"],  # Keep as string
+            "variant_id": int(item["variant_id"]),  # Convert to integer for Printful
             "quantity": item["quantity"],
             "external_variant_id": item.get("external_variant_id")  # Add external_variant_id if present
         })
@@ -531,11 +578,17 @@ async def update_order(
             detail="Order not found"
         )
     
-    # Prevent modification of orders with pending or paid payment status
-    if order.payment_status in ['pending', 'paid']:
+    # Prevent modification of orders that are paid or in certain fulfillment states
+    if order.payment_status in ['paid', 'refunded']:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot modify order with payment status '{order.payment_status}'"
+        )
+    
+    if order.fulfillment_status in ['pending', 'fulfilled', 'shipped', 'canceled', 'returned']:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot modify order with fulfillment status '{order.fulfillment_status}'"
         )
     
     # Track if we need to update Printful
@@ -554,25 +607,20 @@ async def update_order(
     # Check if any changes might affect the order total
     total_affecting_changes = (
         order_update.shipping_address_id is not None or 
-        order_update.shipping_address is not None or
         order_update.shipping_method_id is not None
     )
     
     # If any changes affect the order total, nullify the payment intent reference
     if total_affecting_changes:
-        # Reset payment intent references
-        order.stripe_payment_intent_id = None
-        order.stripe_payment_intent_created_at = None
-        order.stripe_payment_intent_client_secret = None
-        order.payment_status = "unpaid"
-        recalculate_totals = True
-        
-    # Users can only update shipping address and shipping method, not status
-    if order_update.shipping_address is not None:
-        order.shipping_address = order_update.shipping_address
-        update_printful = True
+        # Only reset payment references if not using force_update
+        if not order_update.force_update:
+            order.stripe_payment_intent_id = None
+            order.stripe_payment_intent_created_at = None
+            order.stripe_payment_intent_client_secret = None
+            order.payment_status = "unpaid"
+            recalculate_totals = True
     
-    # Users can update shipping_address_id
+    # Users can only update shipping address and shipping method, not status
     if order_update.shipping_address_id is not None:
         stmt = select(Address).where(
             and_(
@@ -640,10 +688,12 @@ async def update_order(
         shipping_items = []
         for item in order_items:
             shipping_items.append({
-                "variant_id": item.variant_id,
+                "variant_id": int(item.variant_id),  # Convert to integer for Printful
                 "quantity": item.quantity,
                 "external_variant_id": getattr(item, 'external_variant_id', None)
             })
+        
+        print("[DEBUG] Shipping items for Printful:", shipping_items)
         
         # Fetch shipping rates
         shipping_rates = await printful_client.fetch_shipping_rates_async(
@@ -763,7 +813,7 @@ async def update_order(
             shipping_items = []
             for item in order_items:
                 shipping_items.append({
-                    "variant_id": item.variant_id,
+                    "variant_id": int(item.variant_id),  # Convert to integer for Printful
                     "quantity": item.quantity,
                     "external_variant_id": getattr(item, 'external_variant_id', None)
                 })
@@ -1001,16 +1051,26 @@ async def admin_update_order(
             detail="Order not found"
         )
     
-    # For security, even admins should be warned about changing orders with payments
-    if order.payment_status in ['pending', 'paid'] and not order_update.force_update:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot modify order with payment status '{order.payment_status}'. Use force_update=true to override."
-        )
+    # For security, prevent modification of orders that are paid or in certain fulfillment states
+    # unless force_update is true
+    if not order_update.force_update:
+        if order.payment_status in ['paid', 'refunded']:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot modify order with payment status '{order.payment_status}'. Use force_update=true to override."
+            )
+        
+        if order.fulfillment_status in ['pending', 'fulfilled', 'shipped', 'canceled', 'returned']:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot modify order with fulfillment status '{order.fulfillment_status}'. Use force_update=true to override."
+            )
     
-    # Track if we need to update Printful and original values for potential rollback
+    # Track if we need to update Printful
     update_printful = False
+    # Track if we need to recalculate totals
     recalculate_totals = False
+    # Store original values for potential rollback
     original_address_id = order.shipping_address_id
     original_shipping_address = order.shipping_address
     original_shipping_method_id = order.shipping_method_id
@@ -1023,7 +1083,6 @@ async def admin_update_order(
     # Check if any changes might affect the order total
     total_affecting_changes = (
         order_update.shipping_address_id is not None or 
-        order_update.shipping_address is not None or
         order_update.shipping_method_id is not None
     )
     
@@ -1043,10 +1102,6 @@ async def admin_update_order(
         order.status = order_update.status
         update_printful = True
     
-    if order_update.shipping_address is not None:
-        order.shipping_address = order_update.shipping_address
-        update_printful = True
-        
     if order_update.shipping_address_id is not None:
         stmt = select(Address).where(Address.id == order_update.shipping_address_id)
         result = await db.execute(stmt)
@@ -1070,8 +1125,8 @@ async def admin_update_order(
         )
         order.shipping_address = shipping_address_text
         update_printful = True
-
-    # Admin can update shipping method
+    
+    # Users can only update shipping address and shipping method, not status
     if order_update.shipping_method_id is not None:
         # Verify shipping method is valid and get updated rate
         # We need the address details for shipping calculation
@@ -1109,10 +1164,12 @@ async def admin_update_order(
         shipping_items = []
         for item in order_items:
             shipping_items.append({
-                "variant_id": item.variant_id,
+                "variant_id": int(item.variant_id),  # Convert to integer for Printful
                 "quantity": item.quantity,
                 "external_variant_id": getattr(item, 'external_variant_id', None)
             })
+        
+        print("[DEBUG] Shipping items for Printful:", shipping_items)
         
         # Fetch shipping rates
         shipping_rates = await printful_client.fetch_shipping_rates_async(
@@ -1232,7 +1289,7 @@ async def admin_update_order(
             shipping_items = []
             for item in order_items:
                 shipping_items.append({
-                    "variant_id": item.variant_id,
+                    "variant_id": int(item.variant_id),  # Convert to integer for Printful
                     "quantity": item.quantity,
                     "external_variant_id": getattr(item, 'external_variant_id', None)
                 })
@@ -1467,11 +1524,17 @@ async def delete_order(
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
     
-    # Prevent deletion of orders with active payments
-    if order.payment_status in ['pending', 'paid']:
+    # Prevent deletion of orders that are paid or in certain fulfillment states
+    if order.payment_status in ['paid', 'refunded']:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot delete order with payment status '{order.payment_status}'"
+        )
+    
+    if order.fulfillment_status in ['pending', 'fulfilled', 'shipped', 'canceled', 'returned']:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot delete order with fulfillment status '{order.fulfillment_status}'"
         )
     
     # Delete the order (cascade delete should handle order items)
