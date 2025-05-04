@@ -28,6 +28,7 @@ from passlib.context import CryptContext
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
+from routers.printful_webhook import router as printful_webhook_router
 
 # Create a user registration response model that doesn't include addresses
 class UserRegisterRead(UserRead):
@@ -156,6 +157,7 @@ app.include_router(addresses_router)
 app.include_router(payments_router)
 app.include_router(webhooks_router)
 app.include_router(instagram_router)
+app.include_router(printful_webhook_router)
 
 # Include FastAPI-Users routers
 app.include_router(
