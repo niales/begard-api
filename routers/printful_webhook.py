@@ -1,3 +1,28 @@
+'''
+Printufl manages webhooks via the Printful API.
+
+Here is the call that generated them:
+
+curl --request POST \
+  --url https://api.printful.com/webhooks \
+  --header 'Authorization: Bearer {APIKEY}' \
+  --header 'Content-Type: application/json' \
+  --header 'User-Agent: insomnia/11.0.2' \
+  --data '{
+  "url": "https://begard-api-dev.up.railway.app/printful/webhook",
+  "types": [
+    "order_created",
+    "order_updated",
+    "order_canceled",
+    "order_failed",
+    "package_shipped",
+    "package_returned",
+    "product_updated"
+  ]
+}'
+
+'''
+
 from fastapi import APIRouter, Depends, status, Request, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
