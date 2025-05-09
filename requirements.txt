@@ -13,3 +13,4 @@ fastapi-mail
 stripe
 slowapi
 httpx
+python-jose

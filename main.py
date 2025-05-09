@@ -170,6 +170,13 @@ app.include_router(
     prefix="/auth/cookie",
     tags=["auth"],
 )
+
+# Import and include the custom auth router with CAPTCHA-protected registration
+from routers.auth import router as custom_auth_router
+app.include_router(custom_auth_router)
+
+# Include the FastAPI-Users registration router - this will have lower priority
+# than our custom router since routes are matched in order of registration
 app.include_router(
     fastapi_users.get_register_router(UserRegisterResponse, UserCreate),
     prefix="/auth",
