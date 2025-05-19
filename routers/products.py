@@ -5,10 +5,12 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 from typing import List, Optional, Dict, Any
 import json
+import logging
 
 from db import get_db, Product, ProductVariant, User
 from schemas.products import ProductRead, ProductCreate, ProductUpdate, ProductVariantCreate, ProductVariantRead, ProductVariantUpdate
 from auth import current_active_user, current_superuser
+from product_logic import enrich_variants_from_db_async
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -78,12 +80,58 @@ async def get_product(
     product_id: int,
     db: AsyncSession = Depends(get_db)
 ):
+    logger = logging.getLogger(__name__)
+    
     stmt = select(Product).options(selectinload(Product.variants)).where(Product.id == product_id)
     result = await db.execute(stmt)
     product = result.scalars().first()
     
     if not product:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
+    
+    logger.info(f"Retrieved product: {product_id}")
+    
+    # Enrich variants with additional data if there are any variants
+    if product.variants:
+        logger.info(f"Product has {len(product.variants)} variants")
+        
+        # Convert ORM model variants to Pydantic model variants for enrichment
+        from models import Variant
+        pydantic_variants = []
+        
+        for db_variant in product.variants:
+            # For debugging
+            logger.info(f"DB Variant: id={db_variant.id}, name={db_variant.name}")
+            if hasattr(db_variant, 'options'):
+                logger.info(f"Options: {db_variant.options}")
+            
+            # Create variant with all available attributes
+            variant_data = {
+                'id': db_variant.id,
+                'product_id': db_variant.product_id,
+                'name': db_variant.name
+            }
+            
+            # Add optional attributes if they exist
+            if hasattr(db_variant, 'color'):
+                variant_data['color'] = db_variant.color
+            if hasattr(db_variant, 'size'):
+                variant_data['size'] = db_variant.size
+            if hasattr(db_variant, 'options'):
+                variant_data['options'] = db_variant.options
+            
+            pydantic_variant = Variant(**variant_data)
+            pydantic_variants.append(pydantic_variant)
+        
+        # Enrich the variants
+        logger.info(f"Calling enrich_variants_from_db_async with {len(pydantic_variants)} variants")
+        enriched_variants = await enrich_variants_from_db_async(pydantic_variants, str(product_id), db)
+        
+        # Update the variants with enriched data
+        for i, db_variant in enumerate(product.variants):
+            if i < len(enriched_variants):
+                # Update begard_approved status and any other enriched fields
+                db_variant.begard_approved = enriched_variants[i].begard_approved
     
     return product
 
@@ -159,6 +207,8 @@ async def get_product_variants(
     product_id: int,
     db: AsyncSession = Depends(get_db)
 ):
+    logger = logging.getLogger(__name__)
+    
     # Verify product exists
     stmt = select(Product).where(Product.id == product_id)
     result = await db.execute(stmt)
@@ -170,9 +220,50 @@ async def get_product_variants(
     # Get variants
     stmt = select(ProductVariant).where(ProductVariant.product_id == product_id)
     result = await db.execute(stmt)
-    variants = result.scalars().all()
+    db_variants = result.scalars().all()
     
-    return variants
+    logger.info(f"Retrieved {len(db_variants)} variants for product {product_id}")
+    
+    # Enrich variants with additional data
+    if db_variants:
+        from models import Variant
+        pydantic_variants = []
+        
+        for db_variant in db_variants:
+            # For debugging
+            logger.info(f"DB Variant: id={db_variant.id}, name={db_variant.name}")
+            if hasattr(db_variant, 'options'):
+                logger.info(f"Options: {db_variant.options}")
+            
+            # Create variant with all available attributes
+            variant_data = {
+                'id': db_variant.id,
+                'product_id': db_variant.product_id,
+                'name': db_variant.name
+            }
+            
+            # Add optional attributes if they exist
+            if hasattr(db_variant, 'color'):
+                variant_data['color'] = db_variant.color
+            if hasattr(db_variant, 'size'):
+                variant_data['size'] = db_variant.size
+            if hasattr(db_variant, 'options'):
+                variant_data['options'] = db_variant.options
+            
+            pydantic_variant = Variant(**variant_data)
+            pydantic_variants.append(pydantic_variant)
+        
+        # Enrich the variants
+        logger.info(f"Calling enrich_variants_from_db_async with {len(pydantic_variants)} variants")
+        enriched_variants = await enrich_variants_from_db_async(pydantic_variants, str(product_id), db)
+        
+        # Update the variants with enriched data
+        for i, db_variant in enumerate(db_variants):
+            if i < len(enriched_variants):
+                # Update begard_approved status and any other enriched fields
+                db_variant.begard_approved = enriched_variants[i].begard_approved
+    
+    return db_variants
 
 @router.get("/{product_id}/variants/{variant_id}", response_model=ProductVariantRead)
 async def get_product_variant(
@@ -180,6 +271,8 @@ async def get_product_variant(
     variant_id: int,
     db: AsyncSession = Depends(get_db)
 ):
+    logger = logging.getLogger(__name__)
+    
     stmt = select(ProductVariant).where(
         and_(
             ProductVariant.id == variant_id,
@@ -187,12 +280,47 @@ async def get_product_variant(
         )
     )
     result = await db.execute(stmt)
-    variant = result.scalars().first()
+    db_variant = result.scalars().first()
     
-    if not variant:
+    if not db_variant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Variant not found")
     
-    return variant
+    logger.info(f"Retrieved variant: {variant_id} for product {product_id}")
+    
+    # Enrich variant with additional data
+    from models import Variant
+    
+    # For debugging
+    logger.info(f"DB Variant: id={db_variant.id}, name={db_variant.name}")
+    if hasattr(db_variant, 'options'):
+        logger.info(f"Options: {db_variant.options}")
+    
+    # Create variant with all available attributes
+    variant_data = {
+        'id': db_variant.id,
+        'product_id': db_variant.product_id,
+        'name': db_variant.name
+    }
+    
+    # Add optional attributes if they exist
+    if hasattr(db_variant, 'color'):
+        variant_data['color'] = db_variant.color
+    if hasattr(db_variant, 'size'):
+        variant_data['size'] = db_variant.size
+    if hasattr(db_variant, 'options'):
+        variant_data['options'] = db_variant.options
+    
+    pydantic_variant = Variant(**variant_data)
+    
+    # Enrich the variant
+    logger.info(f"Calling enrich_variants_from_db_async with variant {variant_id}")
+    enriched_variants = await enrich_variants_from_db_async([pydantic_variant], str(product_id), db)
+    
+    if enriched_variants:
+        # Update the variant with enriched data
+        db_variant.begard_approved = enriched_variants[0].begard_approved
+    
+    return db_variant
 
 @router.put("/{product_id}/variants/{variant_id}", response_model=ProductVariantRead)
 async def update_product_variant(

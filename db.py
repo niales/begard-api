@@ -174,6 +174,19 @@ class EnrichedProduct(Base):
     begard_approved = Column(Boolean, nullable=False, default=False)  # Flag for begard approved products
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+class EnrichedVariant(Base):
+    __tablename__ = 'enriched_variants'
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(String(64), nullable=False, index=True)  # External product ID
+    color_name = Column(String(64), nullable=False, index=True)  # Color name
+    begard_approved = Column(Boolean, nullable=False, default=False)  # Flag for begard approved colors
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    # Composite unique constraint for product+color combination
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint("product_id", "color_name"),
+    )
+
 class ThemeSettings(Base):
     __tablename__ = 'theme_settings'
     id = Column(Integer, primary_key=True, index=True)

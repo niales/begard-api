@@ -1,5 +1,5 @@
-from typing import Optional, List, Any
-from pydantic import BaseModel, Field
+from typing import Optional, List, Any, Dict, Union
+from pydantic import BaseModel, Field, field_validator
 
 class Product(BaseModel):
     id: int
@@ -82,6 +82,7 @@ class SyncVariant(BaseModel):
     size: Optional[str]
     color: Optional[str]
     availability_status: Optional[str]
+    begard_approved: Optional[bool] = None
 
 class ProductDetailResponse(BaseModel):
     sync_product: Optional[SyncProduct]
@@ -101,4 +102,39 @@ class ThemeResponse(BaseModel):
     updated_at: Optional[Any] = None
 
 class ThemeUpdate(BaseModel):
-    name: str 
+    name: str
+
+class Variant(BaseModel):
+    """
+    Represents a product variant with enriched data
+    This is a model for internal use to represent enriched variants
+    """
+    id: int
+    product_id: int
+    name: str
+    color: Optional[str] = None
+    size: Optional[str] = None
+    options: Optional[List[Union[Dict[str, Any], OptionInfo]]] = None
+    begard_approved: Optional[bool] = None
+    # Add any other fields needed for variants 
+    
+    @field_validator('options')
+    @classmethod
+    def normalize_options(cls, v):
+        if v is None:
+            return v
+        
+        normalized_options = []
+        for option in v:
+            if isinstance(option, dict):
+                normalized_options.append(option)
+            elif hasattr(option, 'model_dump'):
+                # Pydantic v2 method
+                normalized_options.append(option.model_dump())
+            elif hasattr(option, 'dict'):
+                # Pydantic v1 method
+                normalized_options.append(option.dict())
+            else:
+                normalized_options.append({"id": getattr(option, "id", None), "value": getattr(option, "value", None)})
+        
+        return normalized_options 

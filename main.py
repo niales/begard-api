@@ -3,7 +3,7 @@ from typing import List, Optional, Dict
 from fastapi.responses import JSONResponse
 from datetime import datetime, timedelta, timezone
 from db import get_db, EnrichedProduct
-from models import Product, ProductsResponse, ProductDetailResponse
+from models import Product, ProductsResponse, ProductDetailResponse, Variant
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -18,7 +18,8 @@ from routers.addresses import router as addresses_router
 from routers.payments import router as payments_router
 from routers.webhooks import router as webhooks_router
 from routers.instagram import router as instagram_router
-from product_logic import enrich_products_from_db_async
+from product_logic import enrich_products_from_db_async, enrich_variants_from_db_async
+from variant_admin import router as variant_admin_router
 
 # Import FastAPI-Users
 from auth import fastapi_users, jwt_auth_backend, cookie_auth_backend
@@ -78,6 +79,39 @@ async def enrich_product_detail_from_db(product_detail: ProductDetailResponse, d
             product_detail.featured = enriched_product.featured
             product_detail.begard_approved = enriched_product.begard_approved
             product_detail.custom_description = enriched_product.description
+            
+        # If we have sync_variants, enrich them too
+        if product_detail.sync_variants:
+            # Convert SyncVariant to Variant for enrichment
+            variants = []
+            for sv in product_detail.sync_variants:
+                # Only include variants that have color information
+                if sv.color or (sv.options and any(opt.get('name', '').lower() == 'color' for opt in sv.options if isinstance(opt, dict))):
+                    variant = Variant(
+                        id=sv.id or 0,
+                        product_id=product_detail.sync_product.id,
+                        name=sv.name or "",
+                        color=sv.color,
+                        size=sv.size,
+                        options=sv.options
+                    )
+                    variants.append(variant)
+            
+            # Enrich variants if we have any
+            if variants:
+                enriched_variants = await enrich_variants_from_db_async(
+                    variants, 
+                    str(product_detail.sync_product.id), 
+                    db
+                )
+                
+                # Create a map for faster lookup
+                variant_approval_map = {v.id: v.begard_approved for v in enriched_variants}
+                
+                # Apply enrichment back to the SyncVariants
+                for sv in product_detail.sync_variants:
+                    if sv.id in variant_approval_map:
+                        sv.begard_approved = variant_approval_map[sv.id]
     
     return product_detail
 
@@ -152,6 +186,7 @@ async def get_product(product_id: int, db: AsyncSession = Depends(get_db)) -> Pr
 
 # Include the routers
 app.include_router(admin_router)
+app.include_router(variant_admin_router)
 app.include_router(orders_router)
 app.include_router(addresses_router)
 app.include_router(payments_router)
