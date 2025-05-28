@@ -22,6 +22,7 @@ async def create_address(
     # Create address
     db_address = Address(
         user_id=user.id,
+        label=address.label,
         name=address.name,
         line1=address.line1,
         line2=address.line2,

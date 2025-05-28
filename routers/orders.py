@@ -203,7 +203,8 @@ async def create_order(
                 "variant_id": str(variant_id_int),  # Store as string in database
                 "external_variant_id": item.external_variant_id,  # Store external_variant_id
                 "quantity": item.quantity,
-                "unit_price": variant_price
+                "unit_price": variant_price,
+                "product_data": product_data
             })
             
             # Add to total amount
@@ -351,7 +352,7 @@ async def create_order(
             variant_id=item_data["variant_id"],
             quantity=item_data["quantity"],
             unit_price=item_data["unit_price"],  # Server-verified price
-            product_data={}  # Store as dict for DB
+            product_data=item_data["product_data"]  # Store actual product data from Printful
         )
         db.add(order_item)
     

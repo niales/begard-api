@@ -64,7 +64,8 @@ class Address(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     
     # Address details
-    name = Column(String(255), nullable=False)  # Name associated with address (e.g., "Home", "Work")
+    label = Column(String(100), nullable=True)  # User-friendly label (e.g., "Home", "Work", "Mom's House")
+    name = Column(String(255), nullable=False)  # Recipient name (person/entity to ship to)
     line1 = Column(String(255), nullable=False)  # Street address
     line2 = Column(String(255), nullable=True)   # Apt, Suite, etc.
     city = Column(String(100), nullable=False)

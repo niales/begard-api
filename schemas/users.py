@@ -6,7 +6,8 @@ from fastapi_users import schemas
 
 # Address Schemas
 class AddressBase(BaseModel):
-    name: str
+    label: Optional[str] = Field(None, max_length=100)  # User-friendly label (e.g., "Home", "Work", "Mom's House")
+    name: str  # Recipient name (person/entity to ship to)
     line1: str
     line2: Optional[str] = None
     city: str
@@ -25,7 +26,8 @@ class AddressCreate(AddressBase):
     pass
 
 class AddressUpdate(BaseModel):
-    name: Optional[str] = None
+    label: Optional[str] = Field(None, max_length=100)  # User-friendly label (e.g., "Home", "Work", "Mom's House")
+    name: Optional[str] = None  # Recipient name (person/entity to ship to)
     line1: Optional[str] = None
     line2: Optional[str] = None
     city: Optional[str] = None
