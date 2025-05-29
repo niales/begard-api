@@ -204,7 +204,11 @@ async def create_order(
                 "external_variant_id": item.external_variant_id,  # Store external_variant_id
                 "quantity": item.quantity,
                 "unit_price": variant_price,
-                "product_data": product_data
+                "product_data": {
+                    "name": product_name,
+                    "variant": variant_name,
+                    "thumbnail_url": thumbnail_url
+                }
             })
             
             # Add to total amount
