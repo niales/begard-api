@@ -177,4 +177,4 @@ current_verified_user = fastapi_users.current_user(active=True, verified=True)
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password) 
+    return pwd_context.hash(password)

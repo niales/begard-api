@@ -25,11 +25,15 @@ from variant_admin import router as variant_admin_router
 from auth import fastapi_users, jwt_auth_backend, cookie_auth_backend
 from schemas.users import UserCreate, UserRead, UserUpdate, UserRegisterResponse
 from fastapi_users.schemas import model_validate
-from passlib.context import CryptContext
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from routers.printful_webhook import router as printful_webhook_router
+
+# Local routers and logic
+from routers.auth import router as custom_auth_router
+from routers.limited_auth import router as limited_auth_router
+from routers.users import router as users_router
 
 # Create a user registration response model that doesn't include addresses
 class UserRegisterRead(UserRead):
@@ -207,7 +211,6 @@ app.include_router(
 )
 
 # Import and include the custom auth router with CAPTCHA-protected registration
-from routers.auth import router as custom_auth_router
 app.include_router(custom_auth_router)
 
 # Include the FastAPI-Users registration router - this will have lower priority
@@ -229,11 +232,9 @@ app.include_router(
     prefix="/auth",
     tags=["auth"],
 )
-from routers.limited_auth import router as limited_auth_router
 app.include_router(limited_auth_router)
 
 # First import and include the custom users router so it takes precedence
-from routers.users import router as users_router
 app.include_router(users_router)
 
 # Then include the general FastAPI-Users router (our custom routes will be matched first)
@@ -254,7 +255,7 @@ from httpx_oauth.clients.google import GoogleOAuth2
 
 # Configure Google OAuth
 google_oauth_client = GoogleOAuth2(
-    os.getenv("GOOGLE_CLIENT_ID", ""), 
+    os.getenv("GOOGLE_CLIENT_ID", ""),
     os.getenv("GOOGLE_CLIENT_SECRET", ""),
     scopes=["email", "profile"]
 )
@@ -270,9 +271,4 @@ app.include_router(
     prefix="/auth/google",
     tags=["auth"],
 )
-"""
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password) 
+""" 
