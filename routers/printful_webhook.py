@@ -49,7 +49,7 @@ async def handle_printful_webhook(
     Handle Printful webhook events
     """
     # --- SECURITY CHECK: Validate Printful webhook signature ---
-    signature_header = request.headers.get("X-Printful-Hmac-Sha256-Signature")
+    signature_header = next((value for key, value in request.headers.items() if key.lower() == "x-printful-hmac-sha256-signature"), None)
     if not signature_header:
         # Log the failed webhook attempt
         await log_webhook_event(
