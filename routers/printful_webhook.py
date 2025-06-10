@@ -30,9 +30,6 @@ from sqlalchemy.orm import selectinload
 from typing import Dict, Any
 import json
 from datetime import datetime
-import hmac
-import hashlib
-import base64
 
 from db import get_db, Order
 import printful_client
@@ -48,46 +45,8 @@ async def handle_printful_webhook(
     """
     Handle Printful webhook events
     """
-    # --- SECURITY CHECK: Validate Printful webhook signature ---
-    signature_header = next((value for key, value in request.headers.items() if key.lower() == "x-printful-hmac-sha256-signature"), None)
-    if not signature_header:
-        # Log the failed webhook attempt
-        await log_webhook_event(
-            db=db,
-            service="printful",
-            event_type="unknown",
-            payload={},
-            headers=dict(request.headers),
-            processed=False,
-            error_message="Missing Printful signature header"
-        )
-        raise HTTPException(status_code=401, detail="Missing Printful signature header")
-
-    # Get the Printful API key/token from the DB (used as secret)
-    store = await printful_client.get_printful_store_async(db)
-    secret = store.token.encode()
-
-    # Read the raw body (must be bytes, not parsed JSON)
-    body = await request.body()
-    computed_hmac = hmac.new(secret, body, hashlib.sha256).digest()
-    computed_signature = base64.b64encode(computed_hmac).decode()
-
-    if not hmac.compare_digest(computed_signature, signature_header):
-        # Log the failed webhook attempt
-        await log_webhook_event(
-            db=db,
-            service="printful",
-            event_type="unknown",
-            payload={},
-            headers=dict(request.headers),
-            processed=False,
-            error_message="Invalid Printful signature"
-        )
-        raise HTTPException(status_code=401, detail="Invalid Printful signature")
-    # --- END SECURITY CHECK ---
     try:
         # Get the webhook payload
-        payload_bytes = await request.body()
         payload = await request.json()
         
         # Get event type
