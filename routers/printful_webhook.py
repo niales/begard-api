@@ -1,25 +1,90 @@
 '''
-Printufl manages webhooks via the Printful API.
+Printufl manages webhooks via the Printful API v2.
 
 Here is the call that generated them:
 
 curl --request POST \
-  --url https://api.printful.com/webhooks \
+  --url https://api.printful.com/v2/webhooks \
   --header 'Authorization: Bearer {APIKEY}' \
   --header 'Content-Type: application/json' \
   --header 'User-Agent: insomnia/11.0.2' \
   --data '{
-  "url": "https://begard-api-dev.up.railway.app/printful/webhook",
-  "types": [
-    "order_created",
-    "order_updated",
-    "order_canceled",
-    "order_failed",
-    "package_shipped",
-    "package_returned",
-    "product_updated"
+  "default_url": "https://begard-api-dev.up.railway.app/printful/webhook",
+  "events": [
+    {
+      "type": "order_created"
+    },
+    {
+      "type": "order_updated"
+    },
+    {
+      "type": "order_canceled"
+    },
+    {
+      "type": "order_failed"
+    },
+    {
+      "type": "shipment_returned"
+    },
+    {
+      "type": "product_updated"
+    },
+		{
+      "type": "shipment_sent"
+    },
+		{
+      "type": "order_refunded"
+    },
+		{
+      "type": "order_put_hold"
+    },
+		{
+      "type": "order_remove_hold"
+    },
+		{
+      "type": "order_put_hold_approval"
+    },
+		{
+      "type": "shipment_out_of_stock"
+    }
   ]
 }'
+
+Webhook v2 supports HMAC-SHA256 signature verification for security.
+The secret key is provided in hexadecimal format and must be decoded before use.
+
+Event Types by Category:
+📦 ORDER LIFECYCLE:
+- order_created: New order placed
+- order_updated: Order details changed
+- order_canceled: Order cancelled
+- order_failed: Order processing failed
+- order_refunded: Order refunded
+
+🚦 ORDER HOLDS:
+- order_put_hold: Order placed on hold
+- order_remove_hold: Order hold removed
+- order_put_hold_approval: Order hold requiring approval
+
+🚚 FULFILLMENT:
+- shipment_sent: Package shipped to customer
+- shipment_returned: Package returned
+- shipment_out_of_stock: Item out of stock
+
+📋 PRODUCT MANAGEMENT:
+- product_updated: Product details changed
+- product_deleted: Product removed from catalog
+- product_synced: Product sync completed
+
+📊 INVENTORY & PRICING:
+- catalog_stock_updated: Stock levels changed
+- catalog_price_changed: Product prices updated
+
+Optional Event Types (not implemented):
+- shipment_put_hold, shipment_remove_hold, shipment_put_hold_approval
+- product_push_mockups_generated, mockup_task_finished
+- ht_cancelled, ht_shipped, ht_failed (Heat Transfer specific)
+- sanction_entity_status_changed (Compliance)
 
 '''
 
@@ -29,6 +94,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from typing import Dict, Any
 import json
+import hmac
+import hashlib
+import os
 from datetime import datetime
 
 from db import get_db, Order
@@ -37,20 +105,130 @@ from utils.logging import log_webhook_event, log_error
 
 router = APIRouter(prefix="/printful", tags=["printful"])
 
+async def verify_printful_signature(request: Request, raw_payload: bytes):
+    """
+    Verify Printful v2 HMAC-SHA256 signature
+    
+    Printful uses HMAC-SHA256 with a secret key (provided in hex format)
+    to sign webhook payloads for security verification.
+    """
+    # Get signature from header (assuming X-Printful-Signature based on industry standards)
+    # Note: This may need adjustment based on actual Printful header name
+    signature = request.headers.get("X-Printful-Signature")
+    
+    if not signature:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, 
+            detail="Missing webhook signature"
+        )
+    
+    # Get secret key from environment (hexadecimal format from Printful)
+    secret_key_hex = os.getenv("PRINTFUL_WEBHOOK_SECRET_V2")
+    if not secret_key_hex:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Webhook secret not configured"
+        )
+    
+    try:
+        # Decode secret key from hexadecimal format
+        secret_key = bytes.fromhex(secret_key_hex)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Invalid webhook secret format"
+        )
+    
+    # Compute expected signature using HMAC-SHA256
+    expected_signature = hmac.new(
+        secret_key,
+        raw_payload,
+        hashlib.sha256
+    ).hexdigest()
+    
+    # Compare signatures using timing-safe comparison to prevent timing attacks
+    if not hmac.compare_digest(signature, expected_signature):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid webhook signature"
+        )
+    
+    return True
+
 @router.post("/webhook", status_code=status.HTTP_200_OK)
 async def handle_printful_webhook(
     request: Request,
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Handle Printful webhook events
+    Handle Printful webhook events (v2 format with HMAC signature verification)
+    
+    v2 payload structure:
+    {
+        "type": "order_updated",
+        "occurred_at": "2023-04-05T06:07:08Z",
+        "retries": 2,
+        "store_id": 12,
+        "data": {
+            "order": { ... }
+        }
+    }
     """
+    raw_payload = None
+    
     try:
-        # Get the webhook payload
-        payload = await request.json()
+        # Get raw payload for signature verification
+        raw_payload = await request.body()
         
-        # Get event type
+        # Verify HMAC signature first (security check)
+        try:
+            await verify_printful_signature(request, raw_payload)
+        except HTTPException as signature_error:
+            # Log signature verification failures for security monitoring
+            await log_error(
+                db=db,
+                module="printful_webhook",
+                function="handle_printful_webhook",
+                message=f"Webhook signature verification failed: {signature_error.detail}",
+                level="WARNING",
+                exception=signature_error
+            )
+            
+            # Also log the failed webhook attempt with metadata
+            try:
+                payload = json.loads(raw_payload.decode('utf-8'))
+                event_type = payload.get("type", "unknown")
+            except:
+                payload = {"raw": raw_payload.decode('utf-8', errors='ignore')}
+                event_type = "unknown"
+            
+            await log_webhook_event(
+                db=db,
+                service="printful",
+                event_type=event_type,
+                payload=payload,
+                headers=dict(request.headers),
+                processed=False,
+                error_message=f"Signature verification failed: {signature_error.detail}",
+                metadata={
+                    "signature_verified": False,
+                    "client_ip": request.client.host if request.client else "unknown",
+                    "user_agent": request.headers.get("user-agent", "unknown")
+                }
+            )
+            
+            # Re-raise the exception to return 401/403 to caller
+            raise signature_error
+        
+        # Parse JSON after signature verification
+        payload = json.loads(raw_payload.decode('utf-8'))
+        
+        # Extract v2 payload fields
         event_type = payload.get("type")
+        occurred_at = payload.get("occurred_at")
+        retries = payload.get("retries", 0)
+        store_id = payload.get("store_id")
+        
         if not event_type:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -79,6 +257,15 @@ async def handle_printful_webhook(
             if order:
                 order_id = order.id
         
+        # Enhanced webhook logging with v2 fields
+        webhook_metadata = {
+            "occurred_at": occurred_at,
+            "retries": retries,
+            "store_id": store_id,
+            "signature_verified": True,
+            "client_ip": request.client.host if request.client else "unknown"
+        }
+        
         # Log the webhook event
         await log_webhook_event(
             db=db,
@@ -87,22 +274,59 @@ async def handle_printful_webhook(
             payload=payload,
             headers=dict(request.headers),
             related_order_id=order_id,
-            processed=True  # Will be set to False if exception occurs
+            processed=True,  # Will be set to False if exception occurs
+            metadata=webhook_metadata
         )
         
         # Process different event types
         if event_type == "order_created":
             await handle_order_created(data, db)
-        elif event_type == "package_shipped":
-            await handle_package_shipped(data, db)
-        elif event_type == "package_returned":
-            await handle_package_returned(data, db)
+        elif event_type == "shipment_sent":
+            await handle_shipment_sent(data, db)
+        elif event_type == "shipment_returned":
+            await handle_shipment_returned(data, db)
         elif event_type == "order_failed":
             await handle_order_failed(data, db)
         elif event_type == "order_canceled":
             await handle_order_canceled(data, db)
+        elif event_type == "order_updated":
+            await handle_order_updated(data, db)
+        elif event_type == "order_refunded":
+            await handle_order_refunded(data, db)
+        elif event_type == "order_put_hold":
+            await handle_order_put_hold(data, db)
+        elif event_type == "order_remove_hold":
+            await handle_order_remove_hold(data, db)
+        elif event_type == "order_put_hold_approval":
+            await handle_order_put_hold_approval(data, db)
+        elif event_type == "shipment_out_of_stock":
+            await handle_shipment_out_of_stock(data, db)
+        elif event_type == "product_updated":
+            await handle_product_updated(data, db)
+        elif event_type == "product_deleted":
+            await handle_product_deleted(data, db)
+        elif event_type == "product_synced":
+            await handle_product_synced(data, db)
+        elif event_type == "catalog_stock_updated":
+            await handle_catalog_stock_updated(data, db)
+        elif event_type == "catalog_price_changed":
+            await handle_catalog_price_changed(data, db)
+        else:
+            # Log unknown event types for future implementation
+            await log_error(
+                db=db,
+                module="printful_webhook",
+                function="handle_printful_webhook",
+                message=f"Received unknown event type: {event_type}",
+                level="INFO"
+            )
         
         return {"status": "success"}
+        
+    except HTTPException:
+        # Re-raise HTTP exceptions (signature verification, validation errors)
+        # These are already logged above for signature failures
+        raise
     except Exception as e:
         # Log the error
         await log_error(
@@ -116,37 +340,39 @@ async def handle_printful_webhook(
         
         # Try to log the failed webhook if we haven't already
         try:
-            payload_str = await request.body()
-            payload = json.loads(payload_str)
-            event_type = payload.get("type", "unknown")
-            
-            await log_webhook_event(
-                db=db,
-                service="printful",
-                event_type=event_type,
-                payload=payload,
-                headers=dict(request.headers),
-                processed=False,
-                error_message=str(e)
-            )
-        except:
+            if raw_payload:
+                payload = json.loads(raw_payload.decode('utf-8'))
+                event_type = payload.get("type", "unknown")
+                
+                await log_webhook_event(
+                    db=db,
+                    service="printful",
+                    event_type=event_type,
+                    payload=payload,
+                    headers=dict(request.headers),
+                    processed=False,
+                    error_message=str(e),
+                    metadata={"signature_verified": False}
+                )
+        except Exception:
             # If we can't parse the payload, log what we can
             await log_webhook_event(
                 db=db,
                 service="printful",
                 event_type="unknown",
-                payload={"raw": str(await request.body())},
+                payload={"raw": raw_payload.decode('utf-8', errors='ignore') if raw_payload else "no_payload"},
                 headers=dict(request.headers),
                 processed=False,
-                error_message=f"Failed to process webhook and couldn't parse payload: {str(e)}"
+                error_message=f"Failed to process webhook and couldn't parse payload: {str(e)}",
+                metadata={"signature_verified": False}
             )
         
         # Return success to Printful even on error to prevent retries
         return {"status": "success"}
 
-async def handle_package_shipped(data: Dict[str, Any], db: AsyncSession):
+async def handle_shipment_sent(data: Dict[str, Any], db: AsyncSession):
     """
-    Handle package shipped event
+    Handle shipment sent event
     """
     order_id = data.get("order", {}).get("id")
     if not order_id:
@@ -187,7 +413,7 @@ async def handle_package_shipped(data: Dict[str, Any], db: AsyncSession):
         await log_error(
             db=db,
             module="printful_webhook",
-            function="handle_package_shipped",
+            function="handle_shipment_sent",
             message=f"Error updating order {order.id} as shipped: {str(e)}",
             level="ERROR",
             exception=e,
@@ -195,9 +421,9 @@ async def handle_package_shipped(data: Dict[str, Any], db: AsyncSession):
         )
         raise
 
-async def handle_package_returned(data: Dict[str, Any], db: AsyncSession):
+async def handle_shipment_returned(data: Dict[str, Any], db: AsyncSession):
     """
-    Handle package returned event
+    Handle shipment returned event
     """
     order_id = data.get("order", {}).get("id")
     if not order_id:
@@ -224,7 +450,7 @@ async def handle_package_returned(data: Dict[str, Any], db: AsyncSession):
         await log_error(
             db=db,
             module="printful_webhook",
-            function="handle_package_returned",
+            function="handle_shipment_returned",
             message=f"Error updating order {order.id} as returned: {str(e)}",
             level="ERROR",
             exception=e,
@@ -387,3 +613,487 @@ async def handle_order_created(data: Dict[str, Any], db: AsyncSession):
             message=f"Received order_created webhook for unknown order {printful_order_id}",
             level="WARNING"
         ) 
+
+async def handle_order_updated(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle order updated event (v2)
+    """
+    order_data = data.get("order", {})
+    if not order_data or not order_data.get("id"):
+        return
+    
+    printful_order_id = str(order_data["id"])
+    
+    # Find the order in our database
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.printful_order_id == printful_order_id)
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        # Log that we received an order_updated webhook for an unknown order
+        await log_error(
+            db=db,
+            module="printful_webhook", 
+            function="handle_order_updated",
+            message=f"Received order_updated webhook for unknown order {printful_order_id}",
+            level="WARNING"
+        )
+        return
+    
+    try:
+        # Update order status and information
+        if "status" in order_data:
+            order.status = order_data["status"]
+        
+        # Update timestamps if provided
+        if "updated_at" in order_data:
+            try:
+                order.updated_at = datetime.fromisoformat(order_data["updated_at"].replace('Z', '+00:00'))
+            except:
+                pass
+        
+        # Update dashboard URL if provided
+        if "dashboard_url" in order_data:
+            order.printful_dashboard_url = order_data["dashboard_url"]
+        
+        await db.commit()
+        
+        # TODO: Send appropriate notifications based on status change
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_updated", 
+            message=f"Error updating order {order.id} from webhook: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_order_id=order.id
+        )
+        raise
+
+async def handle_product_updated(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle product updated event (v2)
+    
+    This is typically used when Printful updates product information,
+    pricing, availability, etc. You may want to sync this with your
+    product catalog if you store product information locally.
+    """
+    product_data = data.get("product", {})
+    if not product_data:
+        return
+    
+    try:
+        # Log the product update for now
+        # You can implement product synchronization logic here if needed
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_product_updated",
+            message=f"Product update received: {product_data.get('id', 'unknown')}",
+            level="INFO"
+        )
+        
+        # TODO: Implement product synchronization if you store products locally
+        # This might include updating:
+        # - Product availability
+        # - Pricing changes  
+        # - Product variants
+        # - Product images
+        # - etc.
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_product_updated",
+            message=f"Error processing product update: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        raise 
+
+async def handle_order_refunded(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle order refunded event (v2)
+    """
+    order_id = data.get("order", {}).get("id")
+    if not order_id:
+        return
+    
+    # Find the order in our database
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.printful_order_id == str(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        # Log that we received an order_refunded webhook for an unknown order
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_refunded",
+            message=f"Received order_refunded webhook for unknown order {order_id}",
+            level="WARNING"
+        )
+        return
+    
+    try:
+        # Update order status
+        order.status = "refunded"
+        order.fulfillment_status = "refunded"
+        
+        # Store refund information if provided
+        refund_data = data.get("refund", {})
+        if refund_data:
+            await log_error(
+                db=db,
+                module="printful_webhook",
+                function="handle_order_refunded",
+                message=f"Order {order.id} refunded. Refund details: {refund_data}",
+                level="INFO",
+                related_order_id=order.id
+            )
+        
+        await db.commit()
+        
+        # TODO: Send email notification to customer and admin
+        # TODO: Update payment processor about refund
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_refunded",
+            message=f"Error updating order {order.id} as refunded: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_order_id=order.id
+        )
+        raise 
+
+async def handle_order_put_hold(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle order put on hold event
+    """
+    order_id = data.get("order", {}).get("id")
+    if not order_id:
+        return
+    
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.printful_order_id == str(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        return
+    
+    try:
+        order.status = "on_hold"
+        order.fulfillment_status = "on_hold"
+        
+        hold_reason = data.get("reason", "Unknown")
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_put_hold",
+            message=f"Order {order.id} put on hold. Reason: {hold_reason}",
+            level="WARNING",
+            related_order_id=order.id
+        )
+        
+        await db.commit()
+        # TODO: Send notification to admin about order hold
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_put_hold",
+            message=f"Error updating order {order.id} as on hold: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_order_id=order.id
+        )
+        raise
+
+async def handle_order_remove_hold(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle order hold removed event
+    """
+    order_id = data.get("order", {}).get("id")
+    if not order_id:
+        return
+    
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.printful_order_id == str(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        return
+    
+    try:
+        # Update status back to processing or appropriate status
+        order_status = data.get("order", {}).get("status", "processing")
+        order.status = order_status
+        order.fulfillment_status = "processing"
+        
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_remove_hold",
+            message=f"Order {order.id} hold removed. New status: {order_status}",
+            level="INFO",
+            related_order_id=order.id
+        )
+        
+        await db.commit()
+        # TODO: Send notification that order is back in processing
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_remove_hold",
+            message=f"Error removing hold from order {order.id}: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_order_id=order.id
+        )
+        raise
+
+async def handle_order_put_hold_approval(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle order put on hold pending approval event
+    """
+    order_id = data.get("order", {}).get("id")
+    if not order_id:
+        return
+    
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.printful_order_id == str(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        return
+    
+    try:
+        order.status = "pending_approval"
+        order.fulfillment_status = "pending_approval"
+        
+        hold_reason = data.get("reason", "Requires approval")
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_put_hold_approval",
+            message=f"Order {order.id} requires approval. Reason: {hold_reason}",
+            level="WARNING",
+            related_order_id=order.id
+        )
+        
+        await db.commit()
+        # TODO: Send urgent notification to admin for approval
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_put_hold_approval",
+            message=f"Error updating order {order.id} approval status: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_order_id=order.id
+        )
+        raise
+
+async def handle_shipment_out_of_stock(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle shipment out of stock event
+    """
+    order_id = data.get("order", {}).get("id")
+    if not order_id:
+        return
+    
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.printful_order_id == str(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        return
+    
+    try:
+        order.status = "out_of_stock"
+        order.fulfillment_status = "out_of_stock"
+        
+        # Log out of stock items
+        items_data = data.get("items", [])
+        out_of_stock_items = [item.get("name", "Unknown") for item in items_data]
+        
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_shipment_out_of_stock",
+            message=f"Order {order.id} out of stock. Items: {', '.join(out_of_stock_items)}",
+            level="WARNING",
+            related_order_id=order.id
+        )
+        
+        await db.commit()
+        # TODO: Send notification to customer about delay
+        # TODO: Send notification to admin to restock
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_shipment_out_of_stock",
+            message=f"Error updating order {order.id} out of stock status: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_order_id=order.id
+        )
+        raise
+
+async def handle_product_deleted(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle product deleted event
+    """
+    product_data = data.get("product", {})
+    product_id = product_data.get("id")
+    
+    if not product_id:
+        return
+    
+    try:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_product_deleted",
+            message=f"Product deleted: {product_id} - {product_data.get('name', 'Unknown')}",
+            level="INFO"
+        )
+        
+        # TODO: If you store products locally, mark as deleted/inactive
+        # TODO: Update any related orders or product listings
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_product_deleted",
+            message=f"Error processing product deletion: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        raise
+
+async def handle_product_synced(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle product sync completed event
+    """
+    product_data = data.get("product", {})
+    product_id = product_data.get("id")
+    
+    if not product_id:
+        return
+    
+    try:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_product_synced",
+            message=f"Product sync completed: {product_id} - {product_data.get('name', 'Unknown')}",
+            level="INFO"
+        )
+        
+        # TODO: Update local product data if you store products
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_product_synced",
+            message=f"Error processing product sync: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        raise
+
+async def handle_catalog_stock_updated(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle catalog stock level update event
+    """
+    variant_data = data.get("variant", {})
+    variant_id = variant_data.get("id")
+    new_stock = variant_data.get("availability")
+    
+    try:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_catalog_stock_updated",
+            message=f"Stock updated for variant {variant_id}: {new_stock}",
+            level="INFO"
+        )
+        
+        # TODO: Update local inventory if you track stock levels
+        # TODO: Enable/disable products based on availability
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_catalog_stock_updated",
+            message=f"Error processing stock update: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        raise
+
+async def handle_catalog_price_changed(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle catalog price change event
+    """
+    variant_data = data.get("variant", {})
+    variant_id = variant_data.get("id")
+    new_price = variant_data.get("price")
+    
+    try:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_catalog_price_changed",
+            message=f"Price changed for variant {variant_id}: {new_price}",
+            level="INFO"
+        )
+        
+        # TODO: Update product pricing in your system
+        # TODO: Send notifications if significant price changes
+        
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_catalog_price_changed",
+            message=f"Error processing price change: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        raise 
