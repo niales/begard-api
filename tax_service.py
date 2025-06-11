@@ -110,13 +110,35 @@ class PrintfulTaxCalculator(TaxCalculator):
                     print(f"[DEBUG] Printful Tax API Response: {data}")
                     print(f"[DEBUG] Tax Result: {result}")
                     print(f"[DEBUG] Rate: {result.get('rate', 0)}")
-                    print(f"[DEBUG] Required Tax Amount: {result.get('required_tax_amount', '0')}")
+                    
+                    # Calculate tax amount ourselves since Printful only returns the rate
+                    tax_rate = result.get("rate", 0)
+                    total_item_value = 0
+                    
+                    # Calculate total value of all items
+                    for item in items:
+                        item_price = float(item.get("retail_price", "0"))
+                        quantity = int(item.get("quantity", 1))
+                        total_item_value += item_price * quantity
+                    
+                    # Calculate tax amount in cents
+                    tax_amount_dollars = total_item_value * tax_rate
+                    tax_amount_cents = int(tax_amount_dollars * 100)
+                    
+                    print(f"[DEBUG] Total item value: ${total_item_value}")
+                    print(f"[DEBUG] Tax rate: {tax_rate}")
+                    print(f"[DEBUG] Calculated tax amount: ${tax_amount_dollars} ({tax_amount_cents} cents)")
                     
                     # Format the response to a standardized format
                     return {
-                        "tax_rate": result.get("rate", 0),
-                        "tax_amount": int(float(result.get("required_tax_amount", "0")) * 100),  # Convert to cents
-                        "breakdown": result.get("breakdown", {}),
+                        "tax_rate": tax_rate,
+                        "tax_amount": tax_amount_cents,
+                        "breakdown": {
+                            "rate": tax_rate,
+                            "taxable_amount": total_item_value,
+                            "required": result.get("required", False),
+                            "shipping_taxable": result.get("shipping_taxable", False)
+                        },
                         "provider": "printful"
                     }
             except Exception as e:
