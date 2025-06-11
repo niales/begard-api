@@ -349,7 +349,7 @@ async def handle_order_created(data: Dict[str, Any], db: AsyncSession):
             costs = order_data.get("costs", {})
             if costs:
                 order.subtotal = float(costs.get("subtotal", 0))
-                order.shipping_cost = float(costs.get("shipping", 0))
+                order.shipping_cost = int(float(costs.get("shipping", 0)) * 100)  # Convert to cents
                 order.tax = float(costs.get("tax", 0))
                 order.total = float(costs.get("total", 0))
             
