@@ -88,16 +88,29 @@ class PrintfulTaxCalculator(TaxCalculator):
                     )
                     
                     timer.status_code = response.status_code
-                    timer.response_data = {"status_code": response.status_code}
                     
                     if response.status_code != 200:
                         error_message = f"Failed to calculate taxes from Printful: {response.text}"
                         timer.error_message = error_message
                         timer.success = False
+                        timer.response_data = {"status_code": response.status_code, "error_text": response.text}
                         raise ValueError(error_message)
                     
                     data = response.json()
                     result = data.get("result", {})
+                    
+                    # Log the actual response data for debugging
+                    timer.response_data = {
+                        "status_code": response.status_code,
+                        "full_response": data,
+                        "result": result
+                    }
+                    
+                    # Debug logging to help troubleshoot
+                    print(f"[DEBUG] Printful Tax API Response: {data}")
+                    print(f"[DEBUG] Tax Result: {result}")
+                    print(f"[DEBUG] Rate: {result.get('rate', 0)}")
+                    print(f"[DEBUG] Required Tax Amount: {result.get('required_tax_amount', '0')}")
                     
                     # Format the response to a standardized format
                     return {

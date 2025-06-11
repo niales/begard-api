@@ -51,9 +51,19 @@ async def handle_printful_webhook(
         
         # Get event type
         event_type = payload.get("type")
+        if not event_type:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing event type in webhook payload"
+            )
         
         # Extract data from the payload
         data = payload.get("data", {})
+        if not data:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing data in webhook payload"
+            )
         
         # Extract order ID for relating webhook to order
         order_id = None
@@ -81,7 +91,9 @@ async def handle_printful_webhook(
         )
         
         # Process different event types
-        if event_type == "package_shipped":
+        if event_type == "order_created":
+            await handle_order_created(data, db)
+        elif event_type == "package_shipped":
             await handle_package_shipped(data, db)
         elif event_type == "package_returned":
             await handle_package_returned(data, db)
@@ -307,4 +319,71 @@ async def handle_order_canceled(data: Dict[str, Any], db: AsyncSession):
             exception=e,
             related_order_id=order.id
         )
-        raise 
+        raise
+
+async def handle_order_created(data: Dict[str, Any], db: AsyncSession):
+    """
+    Handle order created event
+    """
+    order_data = data.get("order", {})
+    if not order_data or not order_data.get("id"):
+        return
+    
+    printful_order_id = str(order_data["id"])
+    
+    # Check if order already exists
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.printful_order_id == printful_order_id)
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if order:
+        # Order already exists, update its status
+        try:
+            order.status = order_data.get("status", "draft")
+            order.fulfillment_status = "pending"
+            
+            # Update costs
+            costs = order_data.get("costs", {})
+            if costs:
+                order.subtotal = float(costs.get("subtotal", 0))
+                order.shipping_cost = float(costs.get("shipping", 0))
+                order.tax = float(costs.get("tax", 0))
+                order.total = float(costs.get("total", 0))
+            
+            # Update shipping info
+            recipient = order_data.get("recipient", {})
+            if recipient and order.address:
+                order.address.name = recipient.get("name")
+                order.address.address1 = recipient.get("address1")
+                order.address.address2 = recipient.get("address2")
+                order.address.city = recipient.get("city")
+                order.address.state = recipient.get("state_code")
+                order.address.country = recipient.get("country_code")
+                order.address.zip = recipient.get("zip")
+                order.address.phone = recipient.get("phone")
+            
+            await db.commit()
+            
+        except Exception as e:
+            await log_error(
+                db=db,
+                module="printful_webhook",
+                function="handle_order_created",
+                message=f"Error updating existing order {order.id} from webhook: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=order.id
+            )
+            raise
+    else:
+        # Log that we received an order_created webhook for an unknown order
+        await log_error(
+            db=db,
+            module="printful_webhook",
+            function="handle_order_created",
+            message=f"Received order_created webhook for unknown order {printful_order_id}",
+            level="WARNING"
+        ) 
