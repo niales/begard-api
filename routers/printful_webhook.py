@@ -155,34 +155,62 @@ async def verify_printful_signature(request: Request, raw_payload: bytes):
     
     return True
 
-@router.post("/webhook", status_code=status.HTTP_200_OK)
-async def handle_printful_webhook(
+async def _handle_printful_webhook_internal(
     request: Request,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession
 ):
     """
-    Handle Printful webhook events (v2 format with HMAC signature verification)
-    
-    v2 payload structure:
-    {
-        "type": "order_updated",
-        "occurred_at": "2023-04-05T06:07:08Z",
-        "retries": 2,
-        "store_id": 12,
-        "data": {
-            "order": { ... }
-        }
-    }
+    Internal webhook handler with comprehensive logging
     """
     raw_payload = None
+    payload = None
+    event_type = "unknown"
+    signature_verified = False
     
     try:
         # Get raw payload for signature verification
         raw_payload = await request.body()
         
-        # Verify HMAC signature first (security check)
+        # ALWAYS log the webhook attempt first, before any processing
+        # This ensures we capture all requests for debugging
+        initial_metadata = {
+            "client_ip": request.client.host if request.client else "unknown",
+            "user_agent": request.headers.get("user-agent", "unknown"),
+            "content_length": len(raw_payload) if raw_payload else 0,
+            "has_signature": "X-Printful-Signature" in request.headers,
+            "processing_stage": "initial"
+        }
+        
+        # Try to parse payload for initial logging
+        try:
+            payload = json.loads(raw_payload.decode('utf-8'))
+            event_type = payload.get("type", "unknown")
+            # Merge metadata into payload for logging
+            payload_with_metadata = payload.copy()
+            payload_with_metadata["_webhook_metadata"] = initial_metadata
+        except Exception:
+            # If we can't parse the payload, create a minimal structure
+            payload_with_metadata = {
+                "raw": raw_payload.decode('utf-8', errors='ignore')[:1000],  # First 1000 chars
+                "_webhook_metadata": initial_metadata,
+                "_parse_error": True
+            }
+        
+        # Log the initial webhook attempt - this ensures ALL requests are captured
+        await log_webhook_event(
+            db=db,
+            service="printful",
+            event_type=event_type,
+            payload=payload_with_metadata,
+            headers=dict(request.headers),
+            processed=False,  # Will update this to True if processing succeeds
+            error_message=None
+        )
+        
+        # Now proceed with signature verification
         try:
             await verify_printful_signature(request, raw_payload)
+            signature_verified = True
         except HTTPException as signature_error:
             # Log signature verification failures for security monitoring
             await log_error(
@@ -194,34 +222,34 @@ async def handle_printful_webhook(
                 exception=signature_error
             )
             
-            # Also log the failed webhook attempt with metadata
-            try:
-                payload = json.loads(raw_payload.decode('utf-8'))
-                event_type = payload.get("type", "unknown")
-            except:
-                payload = {"raw": raw_payload.decode('utf-8', errors='ignore')}
-                event_type = "unknown"
+            # Update the metadata to include signature failure
+            failed_metadata = initial_metadata.copy()
+            failed_metadata.update({
+                "signature_verified": False,
+                "processing_stage": "signature_verification_failed",
+                "failure_reason": signature_error.detail
+            })
+            
+            # Update the already logged webhook with failure details
+            failed_payload = payload_with_metadata.copy()
+            failed_payload["_webhook_metadata"] = failed_metadata
             
             await log_webhook_event(
                 db=db,
                 service="printful",
                 event_type=event_type,
-                payload=payload,
+                payload=failed_payload,
                 headers=dict(request.headers),
                 processed=False,
-                error_message=f"Signature verification failed: {signature_error.detail}",
-                metadata={
-                    "signature_verified": False,
-                    "client_ip": request.client.host if request.client else "unknown",
-                    "user_agent": request.headers.get("user-agent", "unknown")
-                }
+                error_message=f"Signature verification failed: {signature_error.detail}"
             )
             
             # Re-raise the exception to return 401/403 to caller
             raise signature_error
         
-        # Parse JSON after signature verification
-        payload = json.loads(raw_payload.decode('utf-8'))
+        # Parse JSON after signature verification (if not already done successfully)
+        if not payload:
+            payload = json.loads(raw_payload.decode('utf-8'))
         
         # Extract v2 payload fields
         event_type = payload.get("type")
@@ -258,24 +286,30 @@ async def handle_printful_webhook(
                 order_id = order.id
         
         # Enhanced webhook logging with v2 fields
-        webhook_metadata = {
+        success_metadata = {
             "occurred_at": occurred_at,
             "retries": retries,
             "store_id": store_id,
             "signature_verified": True,
-            "client_ip": request.client.host if request.client else "unknown"
+            "client_ip": request.client.host if request.client else "unknown",
+            "user_agent": request.headers.get("user-agent", "unknown"),
+            "processing_stage": "processing",
+            "related_order_found": order_id is not None
         }
         
-        # Log the webhook event
+        # Update payload with success metadata
+        final_payload = payload.copy()
+        final_payload["_webhook_metadata"] = success_metadata
+        
+        # Log the webhook event with processing details
         await log_webhook_event(
             db=db,
             service="printful",
             event_type=event_type,
-            payload=payload,
+            payload=final_payload,
             headers=dict(request.headers),
             related_order_id=order_id,
-            processed=True,  # Will be set to False if exception occurs
-            metadata=webhook_metadata
+            processed=True,  # Will be updated to False if exception occurs in processing
         )
         
         # Process different event types
@@ -338,36 +372,135 @@ async def handle_printful_webhook(
             exception=e
         )
         
-        # Try to log the failed webhook if we haven't already
+        # Try to log the failed webhook with comprehensive error details
         try:
+            error_metadata = {
+                "signature_verified": signature_verified,
+                "client_ip": request.client.host if request.client else "unknown",
+                "user_agent": request.headers.get("user-agent", "unknown"),
+                "processing_stage": "error_during_processing",
+                "error_type": type(e).__name__,
+                "error_details": str(e)
+            }
+            
             if raw_payload:
-                payload = json.loads(raw_payload.decode('utf-8'))
-                event_type = payload.get("type", "unknown")
+                if payload:
+                    # We have parsed payload
+                    error_payload = payload.copy()
+                    error_payload["_webhook_metadata"] = error_metadata
+                else:
+                    # Failed to parse payload
+                    error_payload = {
+                        "raw": raw_payload.decode('utf-8', errors='ignore')[:1000],
+                        "_webhook_metadata": error_metadata,
+                        "_parse_error": True
+                    }
                 
                 await log_webhook_event(
                     db=db,
                     service="printful",
                     event_type=event_type,
-                    payload=payload,
+                    payload=error_payload,
                     headers=dict(request.headers),
                     processed=False,
-                    error_message=str(e),
-                    metadata={"signature_verified": False}
+                    error_message=str(e)
                 )
-        except Exception:
-            # If we can't parse the payload, log what we can
+            else:
+                # No payload at all
+                await log_webhook_event(
+                    db=db,
+                    service="printful",
+                    event_type="unknown",
+                    payload={
+                        "_webhook_metadata": error_metadata,
+                        "_no_payload": True
+                    },
+                    headers=dict(request.headers),
+                    processed=False,
+                    error_message=f"Failed to get request body: {str(e)}"
+                )
+        except Exception as log_error_exception:
+            # If we can't even log the error, at least print it
+            print(f"CRITICAL: Failed to log webhook error. Original error: {str(e)}")
+            print(f"Logging error: {str(log_error_exception)}")
+            
+            # Try one last time with minimal data
+            try:
+                await log_webhook_event(
+                    db=db,
+                    service="printful",
+                    event_type="unknown",
+                    payload={
+                        "_critical_error": True,
+                        "_original_error": str(e),
+                        "_logging_error": str(log_error_exception)
+                    },
+                    headers=dict(request.headers),
+                    processed=False,
+                    error_message=f"Critical logging failure: {str(log_error_exception)}"
+                )
+            except:
+                print("CRITICAL: Complete logging failure - webhook processing failed and cannot log")
+        
+        # Return success to Printful even on error to prevent retries
+        return {"status": "success"}
+
+@router.post("/webhook", status_code=status.HTTP_200_OK)
+async def handle_printful_webhook(
+    request: Request,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Failsafe webhook handler that ensures ALL webhook requests are logged
+    
+    This is a wrapper around the main webhook processing logic that provides
+    an absolute guarantee that webhook attempts are captured for debugging.
+    
+    Printful webhook v2 payload structure:
+    {
+        "type": "order_updated",
+        "occurred_at": "2023-04-05T06:07:08Z", 
+        "retries": 2,
+        "store_id": 12,
+        "data": {
+            "order": { ... }
+        }
+    }
+    
+    Key features:
+    - Logs ALL webhook requests immediately upon receipt
+    - Provides multiple fallback logging mechanisms
+    - Stores debugging metadata in the payload field
+    - Always returns success to prevent Printful retries
+    - Handles signature verification with proper security logging
+    """
+    try:
+        return await _handle_printful_webhook_internal(request, db)
+    except Exception as catastrophic_error:
+        # This is the absolute last resort - if even our comprehensive error handling fails
+        print(f"CATASTROPHIC: Webhook handler completely failed: {str(catastrophic_error)}")
+        
+        # Try one last desperate attempt to log something
+        try:
+            raw_payload = await request.body()
             await log_webhook_event(
                 db=db,
                 service="printful",
-                event_type="unknown",
-                payload={"raw": raw_payload.decode('utf-8', errors='ignore') if raw_payload else "no_payload"},
+                event_type="catastrophic_failure",
+                payload={
+                    "_catastrophic_failure": True,
+                    "_error": str(catastrophic_error),
+                    "_raw_payload": raw_payload.decode('utf-8', errors='ignore')[:500],
+                    "_headers": dict(request.headers)
+                },
                 headers=dict(request.headers),
                 processed=False,
-                error_message=f"Failed to process webhook and couldn't parse payload: {str(e)}",
-                metadata={"signature_verified": False}
+                error_message=f"Catastrophic webhook failure: {str(catastrophic_error)}"
             )
+        except:
+            print("ULTIMATE FAILURE: Cannot log webhook at all")
         
-        # Return success to Printful even on error to prevent retries
+        # Always return success to prevent Printful retries
         return {"status": "success"}
 
 async def handle_shipment_sent(data: Dict[str, Any], db: AsyncSession):
