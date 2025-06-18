@@ -64,12 +64,16 @@ from sqlalchemy.orm import selectinload
 from typing import Dict, Any
 import json
 from datetime import datetime
+import os
 
 from db import get_db, Order
 import printful_client
 from utils.logging import log_webhook_event, log_error
 
 router = APIRouter(prefix="/printful", tags=["printful"])
+
+# Get environment setting
+IS_PRODUCTION = os.getenv("ENVIRONMENT", "development").lower() == "prod"
 
 def get_client_ip(request: Request) -> str:
     """
@@ -187,6 +191,10 @@ async def handle_printful_webhook_obfuscated(
             message=f"WEBHOOK IP LOG - IP: {client_ip} | Event: {event_type} | UA: {request.headers.get('User-Agent', 'unknown')[:100]}",
             level="INFO"
         )
+        
+        # In non-production environments, log but don't process
+        if not IS_PRODUCTION:
+            return {"status": "success"}
         
         # Parse JSON if not already done successfully
         if not payload:
