@@ -1,57 +1,32 @@
 '''
-Printufl manages webhooks via the Printful API v2.
+Printful manages webhooks via the Printful API v1.
 
 Here is the call that generated them:
 
 curl --request POST \
-  --url https://api.printful.com/v2/webhooks \
+  --url https://api.printful.com/webhooks \
   --header 'Authorization: Bearer {APIKEY}' \
   --header 'Content-Type: application/json' \
   --header 'User-Agent: insomnia/11.0.2' \
   --data '{
-  "default_url": "https://begard-api-dev.up.railway.app/printful/webhook",
-  "events": [
-    {
-      "type": "order_created"
-    },
-    {
-      "type": "order_updated"
-    },
-    {
-      "type": "order_canceled"
-    },
-    {
-      "type": "order_failed"
-    },
-    {
-      "type": "shipment_returned"
-    },
-    {
-      "type": "product_updated"
-    },
-		{
-      "type": "shipment_sent"
-    },
-		{
-      "type": "order_refunded"
-    },
-		{
-      "type": "order_put_hold"
-    },
-		{
-      "type": "order_remove_hold"
-    },
-		{
-      "type": "order_put_hold_approval"
-    },
-		{
-      "type": "shipment_out_of_stock"
-    }
+  "url": "https://begard-api-dev.up.railway.app/printful/wh-7f3a8b2c9e1d6f4a",
+  "types": [
+    "order_created",
+    "order_updated",
+    "order_canceled",
+    "order_failed",
+    "package_shipped",
+    "package_returned",
+    "product_updated"
   ]
 }'
 
-Webhook v2 supports HMAC-SHA256 signature verification for security.
-The secret key is provided in hexadecimal format and must be decoded before use.
+SECURITY IMPLEMENTATION:
+- Obfuscated endpoint: /printful/wh-7f3a8b2c9e1d6f4a (not /printful/webhook)
+- Hidden from OpenAPI documentation (include_in_schema=False)
+- Comprehensive IP address logging for security analysis
+
+Webhook v1 uses simple HTTP POST without signature verification.
 
 Event Types by Category:
 📦 ORDER LIFECYCLE:
@@ -80,12 +55,6 @@ Event Types by Category:
 - catalog_stock_updated: Stock levels changed
 - catalog_price_changed: Product prices updated
 
-Optional Event Types (not implemented):
-- shipment_put_hold, shipment_remove_hold, shipment_put_hold_approval
-- product_push_mockups_generated, mockup_task_finished
-- ht_cancelled, ht_shipped, ht_failed (Heat Transfer specific)
-- sanction_entity_status_changed (Compliance)
-
 '''
 
 from fastapi import APIRouter, Depends, status, Request, HTTPException
@@ -94,9 +63,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from typing import Dict, Any
 import json
-import hmac
-import hashlib
-import os
 from datetime import datetime
 
 from db import get_db, Order
@@ -105,79 +71,85 @@ from utils.logging import log_webhook_event, log_error
 
 router = APIRouter(prefix="/printful", tags=["printful"])
 
-async def verify_printful_signature(request: Request, raw_payload: bytes):
+def get_client_ip(request: Request) -> str:
     """
-    Verify Printful v2 HMAC-SHA256 signature
-    
-    Printful uses HMAC-SHA256 with a secret key (provided in hex format)
-    to sign webhook payloads for security verification.
+    Extract the real client IP address from various possible headers.
+    This accounts for proxies, load balancers, and CDNs.
     """
-    # Get signature from header (assuming X-Printful-Signature based on industry standards)
-    # Note: This may need adjustment based on actual Printful header name
-    signature = request.headers.get("X-Printful-Signature")
+    # Check common proxy headers in order of preference
+    forwarded_for = request.headers.get("X-Forwarded-For")
+    if forwarded_for:
+        # X-Forwarded-For can contain multiple IPs, first one is the original client
+        return forwarded_for.split(",")[0].strip()
     
-    if not signature:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, 
-            detail="Missing webhook signature"
-        )
+    real_ip = request.headers.get("X-Real-IP")
+    if real_ip:
+        return real_ip.strip()
     
-    # Get secret key from environment (hexadecimal format from Printful)
-    secret_key_hex = os.getenv("PRINTFUL_WEBHOOK_SECRET_V2")
-    if not secret_key_hex:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Webhook secret not configured"
-        )
+    cf_connecting_ip = request.headers.get("CF-Connecting-IP")  # Cloudflare
+    if cf_connecting_ip:
+        return cf_connecting_ip.strip()
     
-    try:
-        # Decode secret key from hexadecimal format
-        secret_key = bytes.fromhex(secret_key_hex)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Invalid webhook secret format"
-        )
+    # Fallback to FastAPI's client.host
+    if request.client and request.client.host:
+        return request.client.host
     
-    # Compute expected signature using HMAC-SHA256
-    expected_signature = hmac.new(
-        secret_key,
-        raw_payload,
-        hashlib.sha256
-    ).hexdigest()
-    
-    # Compare signatures using timing-safe comparison to prevent timing attacks
-    if not hmac.compare_digest(signature, expected_signature):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid webhook signature"
-        )
-    
-    return True
+    return "unknown"
 
-async def _handle_printful_webhook_internal(
+@router.post("/wh-7f3a8b2c9e1d6f4a", status_code=status.HTTP_200_OK, include_in_schema=False)
+async def handle_printful_webhook_obfuscated(
     request: Request,
-    db: AsyncSession
+    db: AsyncSession = Depends(get_db)
 ):
     """
-    Internal webhook handler with comprehensive logging
+    Handle Printful webhook events (v1 format) - Obfuscated endpoint for security
+    
+    This endpoint is hidden from OpenAPI documentation and uses an obfuscated URL
+    for security through obscurity. All requests are logged with comprehensive
+    IP address information for security analysis.
+    
+    v1 payload structure:
+    {
+        "type": "order_updated",
+        "created": 1234567890,
+        "retries": 2,
+        "store": 12,
+        "data": {
+            "order": { ... }
+        }
+    }
+    
+    Key features:
+    - Comprehensive IP address extraction and logging
+    - Hidden from API documentation
+    - Logs ALL webhook requests for security analysis
+    - No signature verification (v1 doesn't support it)
+    - Always returns success to prevent Printful retries
     """
     raw_payload = None
     payload = None
     event_type = "unknown"
-    signature_verified = False
+    
+    # Extract comprehensive IP information for security analysis
+    client_ip = get_client_ip(request)
     
     try:
-        # Get raw payload for signature verification
+        # Get raw payload
         raw_payload = await request.body()
         
-        # ALWAYS log the webhook attempt first, before any processing
-        # This ensures we capture all requests for debugging
-        initial_metadata = {
-            "client_ip": request.client.host if request.client else "unknown",
-            "user_agent": request.headers.get("user-agent", "unknown"),
+        # Comprehensive IP and header logging for security analysis
+        security_metadata = {
+            "client_ip": client_ip,
+            "x_forwarded_for": request.headers.get("X-Forwarded-For"),
+            "x_real_ip": request.headers.get("X-Real-IP"),
+            "cf_connecting_ip": request.headers.get("CF-Connecting-IP"),  # Cloudflare
+            "x_forwarded_proto": request.headers.get("X-Forwarded-Proto"),
+            "user_agent": request.headers.get("User-Agent"),
+            "host": request.headers.get("Host"),
+            "content_type": request.headers.get("Content-Type"),
             "content_length": len(raw_payload) if raw_payload else 0,
-            "has_signature": "X-Printful-Signature" in request.headers,
+            "webhook_version": "v1",
+            "endpoint": "obfuscated",
             "processing_stage": "initial"
         }
         
@@ -187,12 +159,12 @@ async def _handle_printful_webhook_internal(
             event_type = payload.get("type", "unknown")
             # Merge metadata into payload for logging
             payload_with_metadata = payload.copy()
-            payload_with_metadata["_webhook_metadata"] = initial_metadata
+            payload_with_metadata["_security_metadata"] = security_metadata
         except Exception:
             # If we can't parse the payload, create a minimal structure
             payload_with_metadata = {
                 "raw": raw_payload.decode('utf-8', errors='ignore')[:1000],  # First 1000 chars
-                "_webhook_metadata": initial_metadata,
+                "_security_metadata": security_metadata,
                 "_parse_error": True
             }
         
@@ -207,55 +179,24 @@ async def _handle_printful_webhook_internal(
             error_message=None
         )
         
-        # Now proceed with signature verification
-        try:
-            await verify_printful_signature(request, raw_payload)
-            signature_verified = True
-        except HTTPException as signature_error:
-            # Log signature verification failures for security monitoring
-            await log_error(
-                db=db,
-                module="printful_webhook",
-                function="handle_printful_webhook",
-                message=f"Webhook signature verification failed: {signature_error.detail}",
-                level="WARNING",
-                exception=signature_error
-            )
-            
-            # Update the metadata to include signature failure
-            failed_metadata = initial_metadata.copy()
-            failed_metadata.update({
-                "signature_verified": False,
-                "processing_stage": "signature_verification_failed",
-                "failure_reason": signature_error.detail
-            })
-            
-            # Update the already logged webhook with failure details
-            failed_payload = payload_with_metadata.copy()
-            failed_payload["_webhook_metadata"] = failed_metadata
-            
-            await log_webhook_event(
-                db=db,
-                service="printful",
-                event_type=event_type,
-                payload=failed_payload,
-                headers=dict(request.headers),
-                processed=False,
-                error_message=f"Signature verification failed: {signature_error.detail}"
-            )
-            
-            # Re-raise the exception to return 401/403 to caller
-            raise signature_error
+        # Also log to error table for easier security analysis
+        await log_error(
+            db=db,
+            module="printful_webhook_security",
+            function="handle_printful_webhook_obfuscated",
+            message=f"WEBHOOK IP LOG - IP: {client_ip} | Event: {event_type} | UA: {request.headers.get('User-Agent', 'unknown')[:100]}",
+            level="INFO"
+        )
         
-        # Parse JSON after signature verification (if not already done successfully)
+        # Parse JSON if not already done successfully
         if not payload:
             payload = json.loads(raw_payload.decode('utf-8'))
         
-        # Extract v2 payload fields
+        # Extract v1 payload fields
         event_type = payload.get("type")
-        occurred_at = payload.get("occurred_at")
+        created_timestamp = payload.get("created")
         retries = payload.get("retries", 0)
-        store_id = payload.get("store_id")
+        store_id = payload.get("store")
         
         if not event_type:
             raise HTTPException(
@@ -285,21 +226,19 @@ async def _handle_printful_webhook_internal(
             if order:
                 order_id = order.id
         
-        # Enhanced webhook logging with v2 fields
+        # Enhanced webhook logging with v1 fields and security metadata
         success_metadata = {
-            "occurred_at": occurred_at,
+            **security_metadata,  # Include all security metadata
+            "created_timestamp": created_timestamp,
             "retries": retries,
             "store_id": store_id,
-            "signature_verified": True,
-            "client_ip": request.client.host if request.client else "unknown",
-            "user_agent": request.headers.get("user-agent", "unknown"),
             "processing_stage": "processing",
             "related_order_found": order_id is not None
         }
         
         # Update payload with success metadata
         final_payload = payload.copy()
-        final_payload["_webhook_metadata"] = success_metadata
+        final_payload["_security_metadata"] = success_metadata
         
         # Log the webhook event with processing details
         await log_webhook_event(
@@ -309,7 +248,7 @@ async def _handle_printful_webhook_internal(
             payload=final_payload,
             headers=dict(request.headers),
             related_order_id=order_id,
-            processed=True,  # Will be updated to False if exception occurs in processing
+            processed=True
         )
         
         # Process different event types
@@ -350,7 +289,7 @@ async def _handle_printful_webhook_internal(
             await log_error(
                 db=db,
                 module="printful_webhook",
-                function="handle_printful_webhook",
+                function="handle_printful_webhook_obfuscated",
                 message=f"Received unknown event type: {event_type}",
                 level="INFO"
             )
@@ -358,16 +297,15 @@ async def _handle_printful_webhook_internal(
         return {"status": "success"}
         
     except HTTPException:
-        # Re-raise HTTP exceptions (signature verification, validation errors)
-        # These are already logged above for signature failures
+        # Re-raise HTTP exceptions (validation errors)
         raise
     except Exception as e:
-        # Log the error
+        # Log the error with security context
         await log_error(
             db=db,
-            module="printful_webhook",
-            function="handle_printful_webhook",
-            message=f"Error processing Printful webhook: {str(e)}",
+            module="printful_webhook_security",
+            function="handle_printful_webhook_obfuscated",
+            message=f"WEBHOOK ERROR - IP: {client_ip} | Error: {str(e)}",
             level="ERROR",
             exception=e
         )
@@ -375,9 +313,12 @@ async def _handle_printful_webhook_internal(
         # Try to log the failed webhook with comprehensive error details
         try:
             error_metadata = {
-                "signature_verified": signature_verified,
-                "client_ip": request.client.host if request.client else "unknown",
-                "user_agent": request.headers.get("user-agent", "unknown"),
+                "client_ip": client_ip,
+                "x_forwarded_for": request.headers.get("X-Forwarded-For"),
+                "x_real_ip": request.headers.get("X-Real-IP"),
+                "cf_connecting_ip": request.headers.get("CF-Connecting-IP"),
+                "webhook_version": "v1",
+                "endpoint": "obfuscated",
                 "processing_stage": "error_during_processing",
                 "error_type": type(e).__name__,
                 "error_details": str(e)
@@ -387,12 +328,12 @@ async def _handle_printful_webhook_internal(
                 if payload:
                     # We have parsed payload
                     error_payload = payload.copy()
-                    error_payload["_webhook_metadata"] = error_metadata
+                    error_payload["_security_metadata"] = error_metadata
                 else:
                     # Failed to parse payload
                     error_payload = {
                         "raw": raw_payload.decode('utf-8', errors='ignore')[:1000],
-                        "_webhook_metadata": error_metadata,
+                        "_security_metadata": error_metadata,
                         "_parse_error": True
                     }
                 
@@ -412,7 +353,7 @@ async def _handle_printful_webhook_internal(
                     service="printful",
                     event_type="unknown",
                     payload={
-                        "_webhook_metadata": error_metadata,
+                        "_security_metadata": error_metadata,
                         "_no_payload": True
                     },
                     headers=dict(request.headers),
@@ -421,86 +362,10 @@ async def _handle_printful_webhook_internal(
                 )
         except Exception as log_error_exception:
             # If we can't even log the error, at least print it
-            print(f"CRITICAL: Failed to log webhook error. Original error: {str(e)}")
+            print(f"CRITICAL: Failed to log webhook error. IP: {client_ip} | Original error: {str(e)}")
             print(f"Logging error: {str(log_error_exception)}")
-            
-            # Try one last time with minimal data
-            try:
-                await log_webhook_event(
-                    db=db,
-                    service="printful",
-                    event_type="unknown",
-                    payload={
-                        "_critical_error": True,
-                        "_original_error": str(e),
-                        "_logging_error": str(log_error_exception)
-                    },
-                    headers=dict(request.headers),
-                    processed=False,
-                    error_message=f"Critical logging failure: {str(log_error_exception)}"
-                )
-            except:
-                print("CRITICAL: Complete logging failure - webhook processing failed and cannot log")
         
         # Return success to Printful even on error to prevent retries
-        return {"status": "success"}
-
-@router.post("/webhook", status_code=status.HTTP_200_OK)
-async def handle_printful_webhook(
-    request: Request,
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Failsafe webhook handler that ensures ALL webhook requests are logged
-    
-    This is a wrapper around the main webhook processing logic that provides
-    an absolute guarantee that webhook attempts are captured for debugging.
-    
-    Printful webhook v2 payload structure:
-    {
-        "type": "order_updated",
-        "occurred_at": "2023-04-05T06:07:08Z", 
-        "retries": 2,
-        "store_id": 12,
-        "data": {
-            "order": { ... }
-        }
-    }
-    
-    Key features:
-    - Logs ALL webhook requests immediately upon receipt
-    - Provides multiple fallback logging mechanisms
-    - Stores debugging metadata in the payload field
-    - Always returns success to prevent Printful retries
-    - Handles signature verification with proper security logging
-    """
-    try:
-        return await _handle_printful_webhook_internal(request, db)
-    except Exception as catastrophic_error:
-        # This is the absolute last resort - if even our comprehensive error handling fails
-        print(f"CATASTROPHIC: Webhook handler completely failed: {str(catastrophic_error)}")
-        
-        # Try one last desperate attempt to log something
-        try:
-            raw_payload = await request.body()
-            await log_webhook_event(
-                db=db,
-                service="printful",
-                event_type="catastrophic_failure",
-                payload={
-                    "_catastrophic_failure": True,
-                    "_error": str(catastrophic_error),
-                    "_raw_payload": raw_payload.decode('utf-8', errors='ignore')[:500],
-                    "_headers": dict(request.headers)
-                },
-                headers=dict(request.headers),
-                processed=False,
-                error_message=f"Catastrophic webhook failure: {str(catastrophic_error)}"
-            )
-        except:
-            print("ULTIMATE FAILURE: Cannot log webhook at all")
-        
-        # Always return success to prevent Printful retries
         return {"status": "success"}
 
 async def handle_shipment_sent(data: Dict[str, Any], db: AsyncSession):
@@ -749,7 +614,7 @@ async def handle_order_created(data: Dict[str, Any], db: AsyncSession):
 
 async def handle_order_updated(data: Dict[str, Any], db: AsyncSession):
     """
-    Handle order updated event (v2)
+    Handle order updated event (v1)
     """
     order_data = data.get("order", {})
     if not order_data or not order_data.get("id"):
@@ -784,7 +649,7 @@ async def handle_order_updated(data: Dict[str, Any], db: AsyncSession):
         # Update timestamps if provided
         if "updated_at" in order_data:
             try:
-                order.updated_at = datetime.fromisoformat(order_data["updated_at"].replace('Z', '+00:00'))
+                order.updated_at = datetime.fromtimestamp(order_data["updated_at"])
             except:
                 pass
         
@@ -810,7 +675,7 @@ async def handle_order_updated(data: Dict[str, Any], db: AsyncSession):
 
 async def handle_product_updated(data: Dict[str, Any], db: AsyncSession):
     """
-    Handle product updated event (v2)
+    Handle product updated event (v1)
     
     This is typically used when Printful updates product information,
     pricing, availability, etc. You may want to sync this with your
@@ -852,7 +717,7 @@ async def handle_product_updated(data: Dict[str, Any], db: AsyncSession):
 
 async def handle_order_refunded(data: Dict[str, Any], db: AsyncSession):
     """
-    Handle order refunded event (v2)
+    Handle order refunded event (v1)
     """
     order_id = data.get("order", {}).get("id")
     if not order_id:
