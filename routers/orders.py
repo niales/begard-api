@@ -52,12 +52,12 @@ from pydantic import BaseModel
 from sqlalchemy.orm import selectinload
 
 from db import get_db, User, Order, OrderItem, Address
-from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption
+from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption, OrderStatusHistoryRead
 from auth import current_active_user, current_superuser, current_verified_user
 import printful_client
 import tax_service
 import stripe_client
-from utils.logging import log_error
+from utils.logging import log_error, log_order_status_change
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -420,6 +420,23 @@ async def create_order(
         db_order.status = "draft"
         db_order.fulfillment_status = "draft"
         
+        # Log the initial order creation
+        await log_order_status_change(
+            db=db,
+            order_id=db_order.id,
+            new_status="draft",
+            new_fulfillment_status="draft",
+            change_reason="order_creation",
+            change_source="system",
+            notes="Order created by user",
+            changed_by_user_id=user.id,
+            change_metadata={
+                "printful_order_id": str(printful_order.get("id")),
+                "total_amount": db_order.total_amount,
+                "item_count": len(verified_items)
+            }
+        )
+        
         # Create a payment intent for this order
         # Ensure user has a Stripe customer ID
         if not user.stripe_customer_id:
@@ -474,6 +491,22 @@ async def create_order(
             db_order.stripe_payment_intent_client_secret = payment_intent['client_secret']
             
             await db.commit()
+            
+            # Log the payment intent creation
+            await log_order_status_change(
+                db=db,
+                order_id=db_order.id,
+                previous_payment_status="unpaid",
+                new_payment_status="pending",
+                change_reason="payment_intent_created",
+                change_source="stripe",
+                notes="Payment intent created for order",
+                changed_by_user_id=user.id,
+                change_metadata={
+                    "payment_intent_id": payment_intent['id'],
+                    "amount": db_order.total_amount
+                }
+            )
             # WARNING: The next two operations must be kept together. First refresh the order,
             # then immediately load all relationships with selectinload before the session ends.
             # Removing either of these lines will cause a MissingGreenlet error!
@@ -525,7 +558,8 @@ async def get_user_orders(
 ):
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address)
+        selectinload(Order.address),
+        selectinload(Order.status_history)
     ).where(Order.user_id == user.id)
     result = await db.execute(stmt)
     orders = result.scalars().all()
@@ -539,7 +573,8 @@ async def get_order(
 ):
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address)
+        selectinload(Order.address),
+        selectinload(Order.status_history)
     ).where(
         and_(
             Order.id == order_id,
@@ -556,6 +591,42 @@ async def get_order(
         )
     
     return OrderRead.from_orm(order)
+
+@router.get("/{order_id}/status-history", response_model=List[OrderStatusHistoryRead])
+async def get_order_status_history(
+    order_id: int,
+    user: User = Depends(current_verified_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Get the status history for a specific order
+    """
+    # First verify the user owns this order
+    stmt = select(Order).where(
+        and_(
+            Order.id == order_id,
+            Order.user_id == user.id
+        )
+    )
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found"
+        )
+    
+    # Get status history for this order, ordered by timestamp
+    from db import OrderStatusHistory
+    stmt = select(OrderStatusHistory).where(
+        OrderStatusHistory.order_id == order_id
+    ).order_by(OrderStatusHistory.timestamp.asc())
+    
+    result = await db.execute(stmt)
+    status_history = result.scalars().all()
+    
+    return [OrderStatusHistoryRead.from_orm(history) for history in status_history]
 
 @router.put("/{order_id}", response_model=OrderRead)
 async def update_order(
@@ -1702,4 +1773,35 @@ async def admin_cancel_order(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to cancel order in Printful: {error_message}"
-        ) 
+        )
+
+@router.get("/admin/{order_id}/status-history", response_model=List[OrderStatusHistoryRead])
+async def admin_get_order_status_history(
+    order_id: int,
+    admin: User = Depends(current_superuser),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Admin endpoint to get the status history for any order
+    """
+    # Verify the order exists
+    stmt = select(Order).where(Order.id == order_id)
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found"
+        )
+    
+    # Get status history for this order, ordered by timestamp
+    from db import OrderStatusHistory
+    stmt = select(OrderStatusHistory).where(
+        OrderStatusHistory.order_id == order_id
+    ).order_by(OrderStatusHistory.timestamp.asc())
+    
+    result = await db.execute(stmt)
+    status_history = result.scalars().all()
+    
+    return [OrderStatusHistoryRead.from_orm(history) for history in status_history] 

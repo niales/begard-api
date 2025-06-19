@@ -140,6 +140,26 @@ class OrderCreate(BaseModel):
     shipping_address_id: int
     shipping_method_id: str
 
+# Order Status History Schemas (defined before OrderRead to avoid circular reference)
+class OrderStatusHistoryRead(BaseModel):
+    id: int
+    order_id: int
+    previous_status: Optional[str] = None
+    new_status: str
+    previous_payment_status: Optional[str] = None
+    new_payment_status: Optional[str] = None
+    previous_fulfillment_status: Optional[str] = None
+    new_fulfillment_status: Optional[str] = None
+    change_reason: Optional[str] = None
+    change_source: Optional[str] = None
+    webhook_event_type: Optional[str] = None
+    notes: Optional[str] = None
+    changed_by_user_id: Optional[int] = None
+    change_metadata: Optional[Dict[str, Any]] = None
+    timestamp: datetime
+    
+    model_config = {"from_attributes": True}
+
 class OrderRead(OrderBase):
     id: int
     status: str
@@ -157,6 +177,7 @@ class OrderRead(OrderBase):
     tax_details: Optional[Dict[str, Any]] = None
     created_at: datetime
     items: List[OrderItemRead]
+    status_history: Optional[List[OrderStatusHistoryRead]] = None
     
     model_config = {"from_attributes": True}
 

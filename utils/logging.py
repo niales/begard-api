@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from typing import Optional, Dict, Any, Union
 from sqlalchemy.ext.asyncio import AsyncSession
-from db import APILog, WebhookLog, ErrorLog
+from db import APILog, WebhookLog, ErrorLog, OrderStatusHistory
 
 async def log_api_call(
     db: AsyncSession,
@@ -205,4 +205,96 @@ class APICallTimer:
         )
         
         # Don't suppress exceptions
-        return False 
+        return False
+
+async def log_order_status_change(
+    db: AsyncSession,
+    order_id: int,
+    previous_status: Optional[str] = None,
+    new_status: Optional[str] = None,
+    previous_payment_status: Optional[str] = None,
+    new_payment_status: Optional[str] = None,
+    previous_fulfillment_status: Optional[str] = None,
+    new_fulfillment_status: Optional[str] = None,
+    change_reason: Optional[str] = None,
+    change_source: Optional[str] = None,
+    webhook_event_type: Optional[str] = None,
+    notes: Optional[str] = None,
+    changed_by_user_id: Optional[int] = None,
+    change_metadata: Optional[Dict[str, Any]] = None
+) -> Optional[OrderStatusHistory]:
+    """
+    Log an order status change to the order status history
+    
+    Args:
+        db: Database session
+        order_id: ID of the order that changed
+        previous_status: Previous order status
+        new_status: New order status  
+        previous_payment_status: Previous payment status
+        new_payment_status: New payment status
+        previous_fulfillment_status: Previous fulfillment status
+        new_fulfillment_status: New fulfillment status
+        change_reason: Reason for the change (e.g., 'webhook', 'user_update', 'admin_update')
+        change_source: Source of the change (e.g., 'printful', 'stripe', 'admin', 'system')
+        webhook_event_type: If triggered by webhook, the event type
+        notes: Additional notes about the change
+        changed_by_user_id: User ID who made the change (if applicable)
+        change_metadata: Additional context as JSON
+    
+    Returns:
+        OrderStatusHistory object if created, None if no change detected
+    """
+    # Check if there's actually a change to log
+    has_change = (
+        (new_status is not None and new_status != previous_status) or
+        (new_payment_status is not None and new_payment_status != previous_payment_status) or
+        (new_fulfillment_status is not None and new_fulfillment_status != previous_fulfillment_status)
+    )
+    
+    if not has_change:
+        return None
+    
+    # Use the new status if provided, otherwise keep the previous status
+    final_status = new_status if new_status is not None else previous_status
+    final_payment_status = new_payment_status if new_payment_status is not None else previous_payment_status
+    final_fulfillment_status = new_fulfillment_status if new_fulfillment_status is not None else previous_fulfillment_status
+    
+    # Sanitize metadata to ensure it can be properly serialized
+    safe_metadata = sanitize_json(change_metadata) if change_metadata else None
+    
+    status_history = OrderStatusHistory(
+        order_id=order_id,
+        previous_status=previous_status,
+        new_status=final_status,
+        previous_payment_status=previous_payment_status,
+        new_payment_status=final_payment_status,
+        previous_fulfillment_status=previous_fulfillment_status,
+        new_fulfillment_status=final_fulfillment_status,
+        change_reason=change_reason,
+        change_source=change_source,
+        webhook_event_type=webhook_event_type,
+        notes=notes,
+        changed_by_user_id=changed_by_user_id,
+        change_metadata=safe_metadata,
+        timestamp=datetime.utcnow()
+    )
+    
+    db.add(status_history)
+    try:
+        await db.commit()
+    except Exception as e:
+        await db.rollback()
+        print(f"Failed to save order status history: {str(e)}")
+        # Also log this as an error
+        await log_error(
+            db=db,
+            module="utils.logging",
+            function="log_order_status_change",
+            message=f"Failed to save order status history for order {order_id}: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_order_id=order_id
+        )
+    
+    return status_history 

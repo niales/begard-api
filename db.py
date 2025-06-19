@@ -191,6 +191,38 @@ class EnrichedVariant(Base):
         sqlalchemy.UniqueConstraint("product_id", "color_name"),
     )
 
+class OrderStatusHistory(Base):
+    __tablename__ = 'order_status_history'
+    id = Column(Integer, primary_key=True, index=True)
+    order_id = Column(Integer, ForeignKey('orders.id', ondelete='CASCADE'), nullable=False, index=True)
+    
+    # Status tracking
+    previous_status = Column(String(50), nullable=True)
+    new_status = Column(String(50), nullable=False)
+    previous_payment_status = Column(String(50), nullable=True)
+    new_payment_status = Column(String(50), nullable=True)
+    previous_fulfillment_status = Column(String(50), nullable=True)
+    new_fulfillment_status = Column(String(50), nullable=True)
+    
+    # Context about the change
+    change_reason = Column(String(100), nullable=True)  # e.g., 'webhook', 'user_update', 'admin_update', 'payment_success'
+    change_source = Column(String(50), nullable=True)  # e.g., 'printful', 'stripe', 'admin', 'system'
+    webhook_event_type = Column(String(100), nullable=True)  # If triggered by webhook
+    notes = Column(Text, nullable=True)  # Additional details about the change
+    
+    # Who made the change (if applicable)
+    changed_by_user_id = Column(Integer, ForeignKey('users.id'), nullable=True)
+    
+    # Additional context
+    change_metadata = Column(JSON, nullable=True)  # Store additional context as JSON
+    
+    # Timestamps
+    timestamp = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    
+    # Relationships
+    order = relationship("Order", backref="status_history")
+    changed_by = relationship("User", foreign_keys=[changed_by_user_id])
+
 class ThemeSettings(Base):
     __tablename__ = 'theme_settings'
     id = Column(Integer, primary_key=True, index=True)

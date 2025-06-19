@@ -68,7 +68,7 @@ import os
 
 from db import get_db, Order
 import printful_client
-from utils.logging import log_webhook_event, log_error
+from utils.logging import log_webhook_event, log_error, log_order_status_change
 
 router = APIRouter(prefix="/printful", tags=["printful"])
 
@@ -396,24 +396,49 @@ async def handle_shipment_sent(data: Dict[str, Any], db: AsyncSession):
         return
     
     try:
+        # Store previous status for logging
+        previous_status = order.status
+        previous_fulfillment_status = order.fulfillment_status
+        
         # Update order status
         order.status = "shipped"
         order.fulfillment_status = "fulfilled"
         
         # Update tracking information
         shipping = data.get("shipping", {})
+        tracking_metadata = {}
         if shipping:
             order.tracking_number = shipping.get("tracking_number")
             order.shipping_carrier = shipping.get("carrier")
+            tracking_metadata["tracking_number"] = shipping.get("tracking_number")
+            tracking_metadata["carrier"] = shipping.get("carrier")
             
             # Parse estimated delivery date if available
             delivery_date = shipping.get("estimated_delivery_date")
             if delivery_date:
                 try:
                     order.estimated_delivery_date = datetime.strptime(delivery_date, "%Y-%m-%d")
+                    tracking_metadata["estimated_delivery_date"] = delivery_date
                 except:
                     pass
+        
         await db.commit()
+        
+        # Log the status change
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status="shipped",
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status="fulfilled",
+            change_reason="webhook",
+            change_source="printful",
+            webhook_event_type="shipment_sent",
+            notes="Order shipped with tracking information",
+            change_metadata=tracking_metadata
+        )
+        
         # TODO: Send email notification to customer
     except Exception as e:
         await log_error(
@@ -447,10 +472,29 @@ async def handle_shipment_returned(data: Dict[str, Any], db: AsyncSession):
         return
     
     try:
+        # Store previous status for logging
+        previous_status = order.status
+        previous_fulfillment_status = order.fulfillment_status
+        
         # Update order status
         order.status = "returned"
         order.fulfillment_status = "returned"
         await db.commit()
+        
+        # Log the status change
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status="returned",
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status="returned",
+            change_reason="webhook",
+            change_source="printful",
+            webhook_event_type="shipment_returned",
+            notes="Order returned to fulfillment center"
+        )
+        
         # TODO: Send email notification to customer and admin
     except Exception as e:
         await log_error(
@@ -484,13 +528,19 @@ async def handle_order_failed(data: Dict[str, Any], db: AsyncSession):
         return
     
     try:
+        # Store previous status for logging
+        previous_status = order.status
+        previous_fulfillment_status = order.fulfillment_status
+        
         # Update order status
         order.status = "failed"
         order.fulfillment_status = "failed"
         
         # Store failure reason if provided
         reason = data.get("reason")
+        failure_metadata = {}
         if reason:
+            failure_metadata["failure_reason"] = reason
             # Log the failure reason
             await log_error(
                 db=db,
@@ -500,7 +550,24 @@ async def handle_order_failed(data: Dict[str, Any], db: AsyncSession):
                 level="WARNING",
                 related_order_id=order.id
             )
+        
         await db.commit()
+        
+        # Log the status change
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status="failed",
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status="failed",
+            change_reason="webhook",
+            change_source="printful",
+            webhook_event_type="order_failed",
+            notes=f"Order failed in fulfillment{': ' + reason if reason else ''}",
+            change_metadata=failure_metadata if failure_metadata else None
+        )
+        
         # TODO: Send email notification to admin
     except Exception as e:
         await log_error(
@@ -534,11 +601,29 @@ async def handle_order_canceled(data: Dict[str, Any], db: AsyncSession):
         return
     
     try:
+        # Store previous status for logging
+        previous_status = order.status
+        previous_fulfillment_status = order.fulfillment_status
+        
         # Update order status
         order.status = "canceled"
         order.fulfillment_status = "canceled"
         
         await db.commit()
+        
+        # Log the status change
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status="canceled",
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status="canceled",
+            change_reason="webhook",
+            change_source="printful",
+            webhook_event_type="order_canceled",
+            notes="Order canceled in Printful"
+        )
         
         # TODO: Send email notification to customer and admin
     except Exception as e:
@@ -650,22 +735,50 @@ async def handle_order_updated(data: Dict[str, Any], db: AsyncSession):
         return
     
     try:
+        # Store previous status for logging
+        previous_status = order.status
+        previous_fulfillment_status = order.fulfillment_status
+        
+        # Collect changes for metadata
+        update_metadata = {}
+        has_status_change = False
+        
         # Update order status and information
         if "status" in order_data:
-            order.status = order_data["status"]
+            new_status = order_data["status"]
+            if new_status != previous_status:
+                has_status_change = True
+                order.status = new_status
+                update_metadata["new_printful_status"] = new_status
         
         # Update timestamps if provided
         if "updated_at" in order_data:
             try:
                 order.updated_at = datetime.fromtimestamp(order_data["updated_at"])
+                update_metadata["printful_updated_at"] = order_data["updated_at"]
             except:
                 pass
         
         # Update dashboard URL if provided
         if "dashboard_url" in order_data:
             order.printful_dashboard_url = order_data["dashboard_url"]
+            update_metadata["dashboard_url"] = order_data["dashboard_url"]
         
         await db.commit()
+        
+        # Log the status change if there was one
+        if has_status_change:
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=previous_status,
+                new_status=order.status,
+                change_reason="webhook",
+                change_source="printful",
+                webhook_event_type="order_updated",
+                notes="Order updated in Printful",
+                change_metadata=update_metadata if update_metadata else None
+            )
         
         # TODO: Send appropriate notifications based on status change
         
