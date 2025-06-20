@@ -154,6 +154,7 @@ class OrderStatusHistoryRead(BaseModel):
     change_source: Optional[str] = None
     webhook_event_type: Optional[str] = None
     notes: Optional[str] = None
+
     changed_by_user_id: Optional[int] = None
     change_metadata: Optional[Dict[str, Any]] = None
     timestamp: datetime

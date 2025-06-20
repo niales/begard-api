@@ -14,7 +14,7 @@ from auth import current_active_user, current_superuser
 import stripe_client
 import printful_client
 import tax_service
-from utils.logging import log_webhook_event, log_error, APICallTimer
+from utils.logging import log_webhook_event, log_error, APICallTimer, log_order_status_change
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 
@@ -176,16 +176,57 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
         )
         
         # Mark the order as having a payment discrepancy
+        previous_payment_status = order.payment_status
+        previous_status = order.status
         order.payment_status = 'discrepancy'
         order.status = 'on_hold'
         await db.commit()
+        
+        # Log the payment discrepancy status change
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status='on_hold',
+            previous_payment_status=previous_payment_status,
+            new_payment_status='discrepancy',
+            previous_fulfillment_status=order.fulfillment_status,
+            new_fulfillment_status=order.fulfillment_status,
+            change_reason="payment_discrepancy",
+            change_source="stripe",
+            notes=f"Payment discrepancy detected: {mismatch_reason}",
+            change_metadata={
+                "payment_intent_id": payment_intent.get('id'),
+                "discrepancy_reason": mismatch_reason
+            }
+        )
         
         # Don't proceed with order fulfillment
         return
     
     # Update order payment status
+    previous_payment_status = order.payment_status
     order.payment_status = 'paid'
     await db.commit()
+    
+    # Log the payment success status change
+    await log_order_status_change(
+        db=db,
+        order_id=order.id,
+        previous_status=order.status,
+        new_status=order.status,
+        previous_payment_status=previous_payment_status,
+        new_payment_status='paid',
+        previous_fulfillment_status=order.fulfillment_status,
+        new_fulfillment_status=order.fulfillment_status,
+        change_reason="payment_succeeded",
+        change_source="stripe",
+        notes="Payment successfully completed",
+        change_metadata={
+            "payment_intent_id": payment_intent.get('id'),
+            "amount": payment_intent.get('amount')
+        }
+    )
     
     # Get order items
     stmt = select(OrderItem).where(OrderItem.order_id == order.id)
@@ -268,9 +309,26 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
         
         if not shipping_rates:
             # No shipping methods available
+            previous_status = order.status
+            previous_fulfillment_status = order.fulfillment_status
             order.fulfillment_status = 'error'
             order.status = 'failed'
             await db.commit()
+            
+            # Log the shipping error status change
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=previous_status,
+                new_status='failed',
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=previous_fulfillment_status,
+                new_fulfillment_status='error',
+                change_reason="no_shipping_methods",
+                change_source="printful",
+                notes="No shipping methods available from Printful"
+            )
             return
         
         # Get the cheapest shipping method
@@ -325,13 +383,25 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                 store=store
             )
             # Update fulfillment status
+            previous_status = order.status
+            previous_fulfillment_status = order.fulfillment_status
             order.fulfillment_status = 'pending'
             order.status = 'processing'
+            
+            # Prepare tracking metadata
+            tracking_metadata = {
+                "printful_order_id": order.printful_order_id,
+                "environment": "production"
+            }
+            
             # Update tracking info if available
             shipment = confirmed_order.get('shipment')
             if shipment:
                 order.tracking_number = shipment.get('tracking_number')
                 order.shipping_carrier = shipment.get('carrier')
+                tracking_metadata["tracking_number"] = shipment.get('tracking_number')
+                tracking_metadata["carrier"] = shipment.get('carrier')
+                
                 # Parse estimated delivery date if available
                 delivery_date_str = shipment.get('estimated_delivery_date')
                 if delivery_date_str:
@@ -340,14 +410,57 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                             delivery_date_str, 
                             "%Y-%m-%d"
                         )
+                        tracking_metadata["estimated_delivery_date"] = delivery_date_str
                     except:
                         pass
+            
+            await db.commit()
+            
+            # Log the order confirmation and status change
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=previous_status,
+                new_status='processing',
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=previous_fulfillment_status,
+                new_fulfillment_status='pending',
+                change_reason="order_confirmed",
+                change_source="printful",
+                notes="Order confirmed in Printful (production)",
+                change_metadata=tracking_metadata
+            )
         else:
             # In non-production environments, keep as draft
+            previous_status = order.status
+            previous_fulfillment_status = order.fulfillment_status
             order.fulfillment_status = 'draft'
             order.status = 'draft'
+            
+            await db.commit()
+            
             # Log that we're in dev mode and not confirming
             print(f"Development environment detected: Order {order.id} with Printful ID {order.printful_order_id} kept as draft")
+            
+            # Log the development environment status change
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=previous_status,
+                new_status='draft',
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=previous_fulfillment_status,
+                new_fulfillment_status='draft',
+                change_reason="development_environment",
+                change_source="system",
+                notes=f"Order kept as draft in {environment} environment",
+                change_metadata={
+                    "printful_order_id": order.printful_order_id,
+                    "environment": environment
+                }
+            )
         
         await db.commit()
     except Exception as e:
@@ -355,8 +468,28 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
         print(f"Error submitting order to Printful: {str(e)}")
         
         # Update order status to indicate Printful submission failed
+        previous_fulfillment_status = order.fulfillment_status
         order.fulfillment_status = 'error'
         await db.commit()
+        
+        # Log the Printful submission error
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=order.status,
+            new_status=order.status,
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status='error',
+            change_reason="printful_submission_error",
+            change_source="printful",
+            notes=f"Error submitting order to Printful: {str(e)}",
+            change_metadata={
+                "error": str(e),
+                "printful_order_id": order.printful_order_id
+            }
+        )
 
 async def handle_payment_failed(payment_intent, db: AsyncSession):
     """
@@ -376,6 +509,27 @@ async def handle_payment_failed(payment_intent, db: AsyncSession):
     order = result.scalars().first()
     
     if order:
+        previous_payment_status = order.payment_status
+        previous_status = order.status
         order.payment_status = 'failed'
         order.status = 'failed'
-        await db.commit() 
+        await db.commit()
+        
+        # Log the payment failure status change
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status='failed',
+            previous_payment_status=previous_payment_status,
+            new_payment_status='failed',
+            previous_fulfillment_status=order.fulfillment_status,
+            new_fulfillment_status=order.fulfillment_status,
+            change_reason="payment_failed",
+            change_source="stripe",
+            notes="Payment failed",
+            change_metadata={
+                "payment_intent_id": payment_intent.get('id'),
+                "failure_reason": payment_intent.get('last_payment_error', {}).get('message', 'Unknown error')
+            }
+        ) 

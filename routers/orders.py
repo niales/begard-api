@@ -369,7 +369,8 @@ async def create_order(
         stmt = select(Order).options(
             selectinload(Order.items),
             selectinload(Order.address),
-            selectinload(Order.user)
+            selectinload(Order.user),
+            selectinload(Order.status_history)
         ).where(Order.id == db_order.id)
         result = await db.execute(stmt)
         db_order = result.scalars().first()
@@ -421,21 +422,25 @@ async def create_order(
         db_order.fulfillment_status = "draft"
         
         # Log the initial order creation
-        await log_order_status_change(
-            db=db,
-            order_id=db_order.id,
-            new_status="draft",
-            new_fulfillment_status="draft",
-            change_reason="order_creation",
-            change_source="system",
-            notes="Order created by user",
-            changed_by_user_id=user.id,
-            change_metadata={
-                "printful_order_id": str(printful_order.get("id")),
-                "total_amount": db_order.total_amount,
-                "item_count": len(verified_items)
-            }
-        )
+        try:
+            await log_order_status_change(
+                db=db,
+                order_id=db_order.id,
+                new_status="draft",
+                new_fulfillment_status="draft",
+                change_reason="order_creation",
+                change_source="system",
+                notes="Order created by user",
+                changed_by_user_id=user.id,
+                change_metadata={
+                    "printful_order_id": str(printful_order.get("id")),
+                    "total_amount": db_order.total_amount,
+                    "item_count": len(verified_items)
+                }
+            )
+        except Exception as e:
+            # Log the error but don't fail order creation
+            print(f"Warning: Failed to log order creation: {str(e)}")
         
         # Create a payment intent for this order
         # Ensure user has a Stripe customer ID
@@ -490,23 +495,31 @@ async def create_order(
             db_order.stripe_payment_intent_created_at = datetime.datetime.now()
             db_order.stripe_payment_intent_client_secret = payment_intent['client_secret']
             
-            await db.commit()
+            # Log the payment intent creation before committing
+            try:
+                await log_order_status_change(
+                    db=db,
+                    order_id=db_order.id,
+                    previous_status="draft",
+                    new_status="draft",
+                    previous_payment_status="unpaid",
+                    new_payment_status="pending",
+                    previous_fulfillment_status="draft",
+                    new_fulfillment_status="draft",
+                    change_reason="payment_intent_created",
+                    change_source="stripe",
+                    notes="Payment intent created for order",
+                    changed_by_user_id=user.id,
+                    change_metadata={
+                        "payment_intent_id": payment_intent['id'],
+                        "amount": db_order.total_amount
+                    }
+                )
+            except Exception as e:
+                # Log the error but don't fail order creation
+                print(f"Warning: Failed to log payment intent creation: {str(e)}")
             
-            # Log the payment intent creation
-            await log_order_status_change(
-                db=db,
-                order_id=db_order.id,
-                previous_payment_status="unpaid",
-                new_payment_status="pending",
-                change_reason="payment_intent_created",
-                change_source="stripe",
-                notes="Payment intent created for order",
-                changed_by_user_id=user.id,
-                change_metadata={
-                    "payment_intent_id": payment_intent['id'],
-                    "amount": db_order.total_amount
-                }
-            )
+            await db.commit()
             # WARNING: The next two operations must be kept together. First refresh the order,
             # then immediately load all relationships with selectinload before the session ends.
             # Removing either of these lines will cause a MissingGreenlet error!
@@ -517,7 +530,8 @@ async def create_order(
             stmt = select(Order).options(
                 selectinload(Order.items),
                 selectinload(Order.address),
-                selectinload(Order.user)
+                selectinload(Order.user),
+                selectinload(Order.status_history)
             ).where(Order.id == db_order.id)
             result = await db.execute(stmt)
             db_order = result.scalars().first()
@@ -1072,7 +1086,45 @@ async def update_order(
             stmt = select(Order).options(
                 selectinload(Order.items),
                 selectinload(Order.address),
-                selectinload(Order.user)
+                selectinload(Order.user),
+                selectinload(Order.status_history)
+            ).where(Order.id == order.id)
+            result = await db.execute(stmt)
+            order = result.scalars().first()
+
+            
+            # Log the payment intent creation
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=order.status,
+                new_status=order.status,
+                previous_payment_status="unpaid",
+                new_payment_status="pending",
+                previous_fulfillment_status=order.fulfillment_status,
+                new_fulfillment_status=order.fulfillment_status,
+                change_reason="payment_intent_created",
+                change_source="stripe",
+                notes="Payment intent created for updated order",
+                changed_by_user_id=user.id,
+                change_metadata={
+                    "payment_intent_id": payment_intent['id'],
+                    "amount": order.total_amount,
+                    "trigger": "order_update"
+                }
+            )
+            # WARNING: The next two operations must be kept together. First refresh the order,
+            # then immediately load all relationships with selectinload before the session ends.
+            # Removing either of these lines will cause a MissingGreenlet error!
+            await db.refresh(order)
+            
+            # Important: This line ensures that all relationships are loaded before
+            # the session ends - DO NOT REMOVE or it will cause the MissingGreenlet error
+            stmt = select(Order).options(
+                selectinload(Order.items),
+                selectinload(Order.address),
+                selectinload(Order.user),
+                selectinload(Order.status_history)
             ).where(Order.id == order.id)
             result = await db.execute(stmt)
             order = result.scalars().first()
@@ -1100,7 +1152,8 @@ async def get_all_orders(
     # Admin-only endpoint to get all orders
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address)
+        selectinload(Order.address),
+        selectinload(Order.status_history)
     )
     result = await db.execute(stmt)
     orders = result.scalars().all()
@@ -1116,7 +1169,8 @@ async def admin_update_order(
     # Admin endpoint to update any order
     stmt = select(Order).options(
         selectinload(Order.items),
-        selectinload(Order.address)
+        selectinload(Order.address),
+        selectinload(Order.status_history)
     ).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
@@ -1554,6 +1608,27 @@ async def admin_update_order(
             order.stripe_payment_intent_client_secret = payment_intent['client_secret']
             
             await db.commit()
+            
+            # Log the payment intent creation
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=order.status,
+                new_status=order.status,
+                previous_payment_status="unpaid",
+                new_payment_status="pending",
+                previous_fulfillment_status=order.fulfillment_status,
+                new_fulfillment_status=order.fulfillment_status,
+                change_reason="payment_intent_created",
+                change_source="stripe",
+                notes="Payment intent created for admin-updated order",
+                changed_by_user_id=user.id,
+                change_metadata={
+                    "payment_intent_id": payment_intent['id'],
+                    "amount": order.total_amount,
+                    "trigger": "admin_update"
+                }
+            )
             # WARNING: The next two operations must be kept together. First refresh the order,
             # then immediately load all relationships with selectinload before the session ends.
             # Removing either of these lines will cause a MissingGreenlet error!
@@ -1564,7 +1639,8 @@ async def admin_update_order(
             stmt = select(Order).options(
                 selectinload(Order.items),
                 selectinload(Order.address),
-                selectinload(Order.user)
+                selectinload(Order.user),
+                selectinload(Order.status_history)
             ).where(Order.id == order.id)
             result = await db.execute(stmt)
             order = result.scalars().first()
@@ -1653,10 +1729,32 @@ async def cancel_order(
     # Check if the order has a Printful ID
     if not order.printful_order_id:
         # Locally cancel the order if it was never submitted to Printful
+        previous_status = order.status
+        previous_fulfillment_status = order.fulfillment_status
         order.status = "canceled"
         order.fulfillment_status = "canceled"
         order.updated_at = datetime.datetime.now()
         await db.commit()
+        
+        # Log the local order cancellation
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status="canceled",
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status="canceled",
+            change_reason="user_cancellation",
+            change_source="user",
+            notes="Order canceled by user (local cancellation - no Printful order)",
+            changed_by_user_id=user.id,
+            change_metadata={
+                "cancellation_type": "local"
+            }
+        )
+        
         await db.refresh(order)
         return OrderRead.from_orm(order)
     # Check if the order is in a cancellable state
@@ -1677,11 +1775,34 @@ async def cancel_order(
         )
         
         # Update order status
+        previous_status = order.status
+        previous_fulfillment_status = order.fulfillment_status
         order.status = "canceled"
         order.fulfillment_status = "canceled"
         order.updated_at = datetime.datetime.now()
         
         await db.commit()
+        
+        # Log the Printful order cancellation
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status="canceled",
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status="canceled",
+            change_reason="user_cancellation",
+            change_source="printful",
+            notes="Order canceled by user via Printful",
+            changed_by_user_id=user.id,
+            change_metadata={
+                "cancellation_type": "printful",
+                "printful_order_id": order.printful_order_id
+            }
+        )
+        
         await db.refresh(order)
         
         return OrderRead.from_orm(order)
@@ -1727,10 +1848,32 @@ async def admin_cancel_order(
     # Check if the order has a Printful ID
     if not order.printful_order_id:
         # Locally cancel the order if it was never submitted to Printful
+        previous_status = order.status
+        previous_fulfillment_status = order.fulfillment_status
         order.status = "canceled"
         order.fulfillment_status = "canceled"
         order.updated_at = datetime.datetime.now()
         await db.commit()
+        
+        # Log the local admin order cancellation
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status="canceled",
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status="canceled",
+            change_reason="admin_cancellation",
+            change_source="admin",
+            notes="Order canceled by admin (local cancellation - no Printful order)",
+            changed_by_user_id=admin.id,
+            change_metadata={
+                "cancellation_type": "local"
+            }
+        )
+        
         await db.refresh(order)
         return OrderRead.from_orm(order)
     # Check if the order is in a cancellable state
@@ -1751,11 +1894,34 @@ async def admin_cancel_order(
         )
         
         # Update order status
+        previous_status = order.status
+        previous_fulfillment_status = order.fulfillment_status
         order.status = "canceled"
         order.fulfillment_status = "canceled"
         order.updated_at = datetime.datetime.now()
         
         await db.commit()
+        
+        # Log the Printful admin order cancellation
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status="canceled",
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status="canceled",
+            change_reason="admin_cancellation",
+            change_source="printful",
+            notes="Order canceled by admin via Printful",
+            changed_by_user_id=admin.id,
+            change_metadata={
+                "cancellation_type": "printful",
+                "printful_order_id": order.printful_order_id
+            }
+        )
+        
         await db.refresh(order)
         
         return OrderRead.from_orm(order)
