@@ -376,6 +376,147 @@ async def handle_printful_webhook_obfuscated(
         # Return success to Printful even on error to prevent retries
         return {"status": "success"}
 
+@router.post("/webhook", status_code=status.HTTP_200_OK)
+async def handle_printful_webhook_standard(
+    request: Request,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Standard webhook endpoint for logging and security monitoring
+    
+    This endpoint logs all access attempts to the obvious webhook path
+    for security analysis. It does not process webhooks - all actual
+    webhook processing happens on the obfuscated endpoint.
+    
+    This helps us monitor for:
+    - Unauthorized webhook access attempts
+    - Bots or attackers trying obvious endpoints
+    - Misconfigured webhook URLs
+    """
+    raw_payload = None
+    payload = None
+    
+    # Extract comprehensive IP information for security analysis
+    client_ip = get_client_ip(request)
+    
+    try:
+        # Get raw payload
+        raw_payload = await request.body()
+        
+        # Comprehensive logging for security analysis
+        security_metadata = {
+            "client_ip": client_ip,
+            "x_forwarded_for": request.headers.get("X-Forwarded-For"),
+            "x_real_ip": request.headers.get("X-Real-IP"),
+            "cf_connecting_ip": request.headers.get("CF-Connecting-IP"),  # Cloudflare
+            "x_forwarded_proto": request.headers.get("X-Forwarded-Proto"),
+            "user_agent": request.headers.get("User-Agent"),
+            "host": request.headers.get("Host"),
+            "content_type": request.headers.get("Content-Type"),
+            "content_length": len(raw_payload) if raw_payload else 0,
+            "webhook_version": "unknown",
+            "endpoint": "standard",
+            "processing_stage": "logging_only"
+        }
+        
+        # Try to parse payload for logging
+        event_type = "unknown"
+        try:
+            if raw_payload:
+                payload = json.loads(raw_payload.decode('utf-8'))
+                event_type = payload.get("type", "unknown")
+                # Merge metadata into payload for logging
+                payload_with_metadata = payload.copy()
+                payload_with_metadata["_security_metadata"] = security_metadata
+            else:
+                payload_with_metadata = {
+                    "_security_metadata": security_metadata,
+                    "_no_payload": True
+                }
+        except Exception:
+            # If we can't parse the payload, create a structure with raw data
+            payload_with_metadata = {
+                "raw": raw_payload.decode('utf-8', errors='ignore')[:1000] if raw_payload else "",
+                "_security_metadata": security_metadata,
+                "_parse_error": True
+            }
+        
+        # Log the webhook attempt
+        await log_webhook_event(
+            db=db,
+            service="printful",
+            event_type=event_type,
+            payload=payload_with_metadata,
+            headers=dict(request.headers),
+            processed=False,  # We don't process on this endpoint
+            error_message="Standard webhook endpoint - logging only"
+        )
+        
+        # Also log to error table for security analysis
+        await log_error(
+            db=db,
+            module="printful_webhook_security",
+            function="handle_printful_webhook_standard",
+            message=f"STANDARD WEBHOOK ACCESS - IP: {client_ip} | Event: {event_type} | UA: {request.headers.get('User-Agent', 'unknown')[:100]}",
+            level="INFO"
+        )
+        
+        return {"status": "logged", "message": "Webhook logged for security monitoring"}
+        
+    except Exception as e:
+        # Log any errors
+        await log_error(
+            db=db,
+            module="printful_webhook_security",
+            function="handle_printful_webhook_standard",
+            message=f"STANDARD WEBHOOK ERROR - IP: {client_ip} | Error: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        
+        # Try to log the failed webhook attempt
+        try:
+            error_metadata = {
+                "client_ip": client_ip,
+                "x_forwarded_for": request.headers.get("X-Forwarded-For"),
+                "x_real_ip": request.headers.get("X-Real-IP"),
+                "cf_connecting_ip": request.headers.get("CF-Connecting-IP"),
+                "webhook_version": "unknown",
+                "endpoint": "standard",
+                "processing_stage": "error_during_logging",
+                "error_type": type(e).__name__,
+                "error_details": str(e)
+            }
+            
+            if raw_payload:
+                error_payload = {
+                    "raw": raw_payload.decode('utf-8', errors='ignore')[:1000],
+                    "_security_metadata": error_metadata,
+                    "_logging_error": True
+                }
+            else:
+                error_payload = {
+                    "_security_metadata": error_metadata,
+                    "_no_payload": True,
+                    "_logging_error": True
+                }
+            
+            await log_webhook_event(
+                db=db,
+                service="printful",
+                event_type="unknown",
+                payload=error_payload,
+                headers=dict(request.headers),
+                processed=False,
+                error_message=f"Failed to log standard webhook: {str(e)}"
+            )
+        except Exception as log_error_exception:
+            # If we can't even log the error, at least print it
+            print(f"CRITICAL: Failed to log standard webhook error. IP: {client_ip} | Original error: {str(e)}")
+            print(f"Logging error: {str(log_error_exception)}")
+        
+        return {"status": "error", "message": "Error occurred while logging webhook"}
+
 async def handle_shipment_sent(data: Dict[str, Any], db: AsyncSession):
     """
     Handle shipment sent event

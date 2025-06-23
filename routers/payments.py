@@ -301,7 +301,7 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
             items=[{
                 "variant_id": int(item.variant_id), 
                 "quantity": item.quantity, 
-                "external_variant_id": item.external_variant_id if item.external_variant_id else None} for item in order_items],
+                "external_variant_id": getattr(item, 'external_variant_id', None)} for item in order_items],
             store=store,
             db=db,
             related_order_id=order.id
