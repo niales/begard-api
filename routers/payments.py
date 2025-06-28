@@ -696,32 +696,40 @@ async def handle_payment_canceled(payment_intent, db: AsyncSession):
     order.payment_status = 'canceled'
     order.status = 'canceled'
     
+    # Check the environment - only cancel Printful orders in production
+    environment = os.getenv("ENVIRONMENT", "dev").lower()
+    
     # Try to cancel the Printful order if it exists and hasn't shipped
     printful_canceled = False
     cancellation_error = None
     
     if order.printful_order_id and order.fulfillment_status in ['draft', 'pending']:
-        try:
-            import printful_client
-            cancel_result = await printful_client.cancel_printful_order_async(
-                order_id=order.printful_order_id,
-                store=None,  # Will use default store
-                db=db,
-                related_order_id=order.id
-            )
-            order.fulfillment_status = 'canceled'
-            printful_canceled = True
-        except Exception as e:
-            cancellation_error = str(e)
-            # Don't fail the webhook if Printful cancellation fails
-            await log_error(
-                db=db,
-                module="payments",
-                function="handle_payment_canceled",
-                message=f"Failed to cancel Printful order {order.printful_order_id}: {str(e)}",
-                level="WARNING",
-                related_order_id=int(order_id)
-            )
+        if environment == "prod":
+            try:
+                import printful_client
+                cancel_result = await printful_client.cancel_printful_order_async(
+                    order_id=order.printful_order_id,
+                    store=None,  # Will use default store
+                    db=db,
+                    related_order_id=order.id
+                )
+                order.fulfillment_status = 'canceled'
+                printful_canceled = True
+            except Exception as e:
+                cancellation_error = str(e)
+                # Don't fail the webhook if Printful cancellation fails
+                await log_error(
+                    db=db,
+                    module="payments",
+                    function="handle_payment_canceled",
+                    message=f"Failed to cancel Printful order {order.printful_order_id}: {str(e)}",
+                    level="WARNING",
+                    related_order_id=int(order_id)
+                )
+        else:
+            # In non-production environments, don't actually cancel the Printful order
+            print(f"Development environment detected: Printful order {order.printful_order_id} not canceled for order {order.id} (payment canceled)")
+            cancellation_error = f"Skipped cancellation in {environment} environment"
     
     await db.commit()
     
@@ -730,7 +738,10 @@ async def handle_payment_canceled(payment_intent, db: AsyncSession):
     if printful_canceled:
         notes += ". Printful order also canceled."
     elif cancellation_error:
-        notes += f". Failed to cancel Printful order: {cancellation_error}"
+        if environment != "prod":
+            notes += f". Printful order cancellation skipped in {environment} environment."
+        else:
+            notes += f". Failed to cancel Printful order: {cancellation_error}"
     
     await log_order_status_change(
         db=db,
@@ -748,7 +759,8 @@ async def handle_payment_canceled(payment_intent, db: AsyncSession):
             "payment_intent_id": payment_intent_id,
             "cancellation_reason": cancellation_reason,
             "printful_canceled": printful_canceled,
-            "cancellation_error": cancellation_error
+            "cancellation_error": cancellation_error,
+            "environment": environment
         }
     )
 
@@ -948,32 +960,40 @@ async def handle_charge_refunded(charge, db: AsyncSession):
         if order.status in ['pending', 'processing']:
             order.status = 'on_hold'
     
+    # Check the environment - only cancel Printful orders in production
+    environment = os.getenv("ENVIRONMENT", "dev").lower()
+    
     # Try to cancel the Printful order if it's a full refund and hasn't shipped
     printful_canceled = False
     cancellation_error = None
     
     if is_full_refund and order.printful_order_id and order.fulfillment_status in ['draft', 'pending']:
-        try:
-            import printful_client
-            cancel_result = await printful_client.cancel_printful_order_async(
-                order_id=order.printful_order_id,
-                store=None,  # Will use default store
-                db=db,
-                related_order_id=order.id
-            )
-            order.fulfillment_status = 'canceled'
-            printful_canceled = True
-        except Exception as e:
-            cancellation_error = str(e)
-            # Don't fail the webhook if Printful cancellation fails
-            await log_error(
-                db=db,
-                module="payments",
-                function="handle_charge_refunded",
-                message=f"Failed to cancel Printful order {order.printful_order_id} after refund: {str(e)}",
-                level="WARNING",
-                related_order_id=int(order_id)
-            )
+        if environment == "prod":
+            try:
+                import printful_client
+                cancel_result = await printful_client.cancel_printful_order_async(
+                    order_id=order.printful_order_id,
+                    store=None,  # Will use default store
+                    db=db,
+                    related_order_id=order.id
+                )
+                order.fulfillment_status = 'canceled'
+                printful_canceled = True
+            except Exception as e:
+                cancellation_error = str(e)
+                # Don't fail the webhook if Printful cancellation fails
+                await log_error(
+                    db=db,
+                    module="payments",
+                    function="handle_charge_refunded",
+                    message=f"Failed to cancel Printful order {order.printful_order_id} after refund: {str(e)}",
+                    level="WARNING",
+                    related_order_id=int(order_id)
+                )
+        else:
+            # In non-production environments, don't actually cancel the Printful order
+            print(f"Development environment detected: Printful order {order.printful_order_id} not canceled for order {order.id} (charge refunded)")
+            cancellation_error = f"Skipped cancellation in {environment} environment"
     
     await db.commit()
     
@@ -985,7 +1005,10 @@ async def handle_charge_refunded(charge, db: AsyncSession):
         if printful_canceled:
             notes += ". Printful order canceled."
         elif cancellation_error:
-            notes += f". Failed to cancel Printful order: {cancellation_error}"
+            if environment != "prod":
+                notes += f". Printful order cancellation skipped in {environment} environment."
+            else:
+                notes += f". Failed to cancel Printful order: {cancellation_error}"
         elif order.fulfillment_status not in ['draft', 'pending']:
             notes += f". Printful order not canceled (status: {order.fulfillment_status})."
     
@@ -998,7 +1021,8 @@ async def handle_charge_refunded(charge, db: AsyncSession):
         "is_full_refund": is_full_refund,
         "refund_count": len(refunds),
         "printful_canceled": printful_canceled,
-        "cancellation_error": cancellation_error
+        "cancellation_error": cancellation_error,
+        "environment": environment
     }
     
     # Add individual refund details
