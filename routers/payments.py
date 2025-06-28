@@ -16,6 +16,9 @@ import printful_client
 import tax_service
 from utils.logging import log_webhook_event, log_error, APICallTimer, log_order_status_change
 
+# Payment tolerance configuration
+PAYMENT_TOLERANCE_CENTS = 5  # Allow payments to be off by up to 5 cents
+
 router = APIRouter(prefix="/payments", tags=["payments"])
 
 @router.post("/webhook", status_code=status.HTTP_200_OK)
@@ -75,10 +78,20 @@ async def handle_stripe_webhook(
         )
         
         # Handle the event
-        if event['type'] == 'payment_intent.succeeded':
+        if event['type'] == 'checkout.session.completed':
+            await handle_checkout_session_completed(event['data']['object'], db)
+        elif event['type'] == 'payment_intent.succeeded':
             await handle_payment_succeeded(event['data']['object'], db)
         elif event['type'] == 'payment_intent.payment_failed':
             await handle_payment_failed(event['data']['object'], db)
+        elif event['type'] == 'payment_intent.canceled':
+            await handle_payment_canceled(event['data']['object'], db)
+        elif event['type'] == 'charge.succeeded':
+            await handle_charge_succeeded(event['data']['object'], db)
+        elif event['type'] == 'charge.failed':
+            await handle_charge_failed(event['data']['object'], db)
+        elif event['type'] == 'charge.refunded':
+            await handle_charge_refunded(event['data']['object'], db)
         
         return {"status": "success"}
     except Exception as e:
@@ -125,20 +138,21 @@ async def handle_stripe_webhook(
             detail=f"Webhook error: {str(e)}"
         )
 
-async def handle_payment_succeeded(payment_intent, db: AsyncSession):
+async def handle_checkout_session_completed(checkout_session, db: AsyncSession):
     """
-    Handle a successful payment and submit order to Printful
+    Handle checkout completion and submit order to Printful for fulfillment
     """
-    # Get order from payment intent metadata
-    order_id = payment_intent.get('metadata', {}).get('order_id')
+    # Get order from checkout session metadata
+    order_id = checkout_session.get('metadata', {}).get('order_id')
     if not order_id:
         return
     
-    # Get the payment intent ID and amount
-    payment_intent_id = payment_intent.get('id')
-    payment_amount = payment_intent.get('amount', 0)
+    # Get the checkout session ID and payment intent
+    checkout_session_id = checkout_session.get('id')
+    payment_intent_id = checkout_session.get('payment_intent')
+    payment_amount = checkout_session.get('amount_total', 0)
     
-    # Update order payment status
+    # Update order fulfillment status
     stmt = select(Order).options(
         selectinload(Order.items),
         selectinload(Order.address)
@@ -149,19 +163,37 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
     if not order:
         return
     
+    # Check if order is already fulfilled to prevent duplicate processing
+    if order.fulfillment_status in ['pending', 'shipped', 'delivered']:
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=order.status,
+            new_status=order.status,
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=order.fulfillment_status,
+            new_fulfillment_status=order.fulfillment_status,
+            change_reason="checkout_completed_duplicate",
+            change_source="stripe",
+            notes=f"Checkout session completed for already fulfilled order (session_id: {checkout_session_id})",
+            change_metadata={
+                "checkout_session_id": checkout_session_id,
+                "payment_intent_id": payment_intent_id,
+                "duplicate_event": True
+            }
+        )
+        return
+    
     # Verify that the payment matches the order
     payment_mismatch = False
     mismatch_reason = None
     
-    # Verify that the payment amount matches the order total
-    if payment_amount != order.total_amount:
+    # Verify that the payment amount matches the order total (with tolerance)
+    amount_difference = abs(payment_amount - order.total_amount)
+    if amount_difference > PAYMENT_TOLERANCE_CENTS:
         payment_mismatch = True
-        mismatch_reason = f"Payment amount ({payment_amount}) does not match order total ({order.total_amount})"
-    
-    # Verify that the payment intent ID matches what's stored in the order
-    if order.stripe_payment_intent_id and payment_intent_id != order.stripe_payment_intent_id:
-        payment_mismatch = True
-        mismatch_reason = f"Payment intent ID ({payment_intent_id}) does not match order's payment intent ID ({order.stripe_payment_intent_id})"
+        mismatch_reason = f"Payment amount ({payment_amount}) differs from order total ({order.total_amount}) by {amount_difference} cents (exceeds tolerance of {PAYMENT_TOLERANCE_CENTS} cents)"
     
     # If there's a payment mismatch, mark it as discrepancy and don't fulfill
     if payment_mismatch:
@@ -169,7 +201,7 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
         await log_error(
             db=db,
             module="payments",
-            function="handle_payment_succeeded",
+            function="handle_checkout_session_completed",
             message=f"Payment mismatch for order {order_id}: {mismatch_reason}",
             level="ERROR",
             related_order_id=int(order_id)
@@ -194,39 +226,16 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
             new_fulfillment_status=order.fulfillment_status,
             change_reason="payment_discrepancy",
             change_source="stripe",
-            notes=f"Payment discrepancy detected: {mismatch_reason}",
+            notes=f"Payment discrepancy detected during checkout completion: {mismatch_reason}",
             change_metadata={
-                "payment_intent_id": payment_intent.get('id'),
+                "checkout_session_id": checkout_session_id,
+                "payment_intent_id": payment_intent_id,
                 "discrepancy_reason": mismatch_reason
             }
         )
         
         # Don't proceed with order fulfillment
         return
-    
-    # Update order payment status
-    previous_payment_status = order.payment_status
-    order.payment_status = 'paid'
-    await db.commit()
-    
-    # Log the payment success status change
-    await log_order_status_change(
-        db=db,
-        order_id=order.id,
-        previous_status=order.status,
-        new_status=order.status,
-        previous_payment_status=previous_payment_status,
-        new_payment_status='paid',
-        previous_fulfillment_status=order.fulfillment_status,
-        new_fulfillment_status=order.fulfillment_status,
-        change_reason="payment_succeeded",
-        change_source="stripe",
-        notes="Payment successfully completed",
-        change_metadata={
-            "payment_intent_id": payment_intent.get('id'),
-            "amount": payment_intent.get('amount')
-        }
-    )
     
     # Get order items
     stmt = select(OrderItem).where(OrderItem.order_id == order.id)
@@ -291,7 +300,7 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                 await db.commit()
             except Exception as e:
                 # Log the error but continue with order processing
-                print(f"Error calculating taxes after payment: {str(e)}")
+                print(f"Error calculating taxes after checkout completion: {str(e)}")
         
         # Calculate shipping method
         # For simplicity, we'll use the cheapest shipping method
@@ -327,7 +336,7 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                 new_fulfillment_status='error',
                 change_reason="no_shipping_methods",
                 change_source="printful",
-                notes="No shipping methods available from Printful"
+                notes="No shipping methods available from Printful during checkout completion"
             )
             return
         
@@ -351,29 +360,29 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                     "message": "*** TEST ORDER - DO NOT PROCESS - TEST ORDER ***"
                 }
             
-        printful_order = await printful_client.create_printful_order_async(
-            recipient=recipient,
-            items=printful_items,
-            shipping_method=shipping_method.get('id'),
-            store=store,
+            printful_order = await printful_client.create_printful_order_async(
+                recipient=recipient,
+                items=printful_items,
+                shipping_method=shipping_method.get('id'),
+                store=store,
                 external_id=external_id,
                 packing_slip=packing_slip,
                 db=db,
                 related_order_id=order.id
-        )
-        
-        # Save Printful order ID
-        order.printful_order_id = printful_order.get('id')
-        order.fulfillment_status = 'draft'
-        order.shipping_cost = int(float(shipping_method.get('rate', '0')) * 100)  # Convert to cents
-        
-        # Save Printful item IDs
-        printful_items_data = printful_order.get('items', [])
-        for i, item in enumerate(order_items):
-            if i < len(printful_items_data):
-                item.printful_item_id = printful_items_data[i].get('id')
-        
-        await db.commit()
+            )
+            
+            # Save Printful order ID
+            order.printful_order_id = printful_order.get('id')
+            order.fulfillment_status = 'draft'
+            order.shipping_cost = int(float(shipping_method.get('rate', '0')) * 100)  # Convert to cents
+            
+            # Save Printful item IDs
+            printful_items_data = printful_order.get('items', [])
+            for i, item in enumerate(order_items):
+                if i < len(printful_items_data):
+                    item.printful_item_id = printful_items_data[i].get('id')
+            
+            await db.commit()
         
         # Check environment and only confirm the order in production
         if environment == "prod":
@@ -391,6 +400,8 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
             # Prepare tracking metadata
             tracking_metadata = {
                 "printful_order_id": order.printful_order_id,
+                "checkout_session_id": checkout_session_id,
+                "payment_intent_id": payment_intent_id,
                 "environment": "production"
             }
             
@@ -426,9 +437,9 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                 new_payment_status=order.payment_status,
                 previous_fulfillment_status=previous_fulfillment_status,
                 new_fulfillment_status='pending',
-                change_reason="order_confirmed",
-                change_source="printful",
-                notes="Order confirmed in Printful (production)",
+                change_reason="checkout_completed",
+                change_source="stripe",
+                notes="Order confirmed in Printful after checkout completion (production)",
                 change_metadata=tracking_metadata
             )
         else:
@@ -441,7 +452,7 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
             await db.commit()
             
             # Log that we're in dev mode and not confirming
-            print(f"Development environment detected: Order {order.id} with Printful ID {order.printful_order_id} kept as draft")
+            print(f"Development environment detected: Order {order.id} with Printful ID {order.printful_order_id} kept as draft after checkout completion")
             
             # Log the development environment status change
             await log_order_status_change(
@@ -454,10 +465,12 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
                 previous_fulfillment_status=previous_fulfillment_status,
                 new_fulfillment_status='draft',
                 change_reason="development_environment",
-                change_source="system",
-                notes=f"Order kept as draft in {environment} environment",
+                change_source="stripe",
+                notes=f"Order kept as draft in {environment} environment after checkout completion",
                 change_metadata={
                     "printful_order_id": order.printful_order_id,
+                    "checkout_session_id": checkout_session_id,
+                    "payment_intent_id": payment_intent_id,
                     "environment": environment
                 }
             )
@@ -465,7 +478,7 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
         await db.commit()
     except Exception as e:
         # Log the error but don't fail the webhook
-        print(f"Error submitting order to Printful: {str(e)}")
+        print(f"Error submitting order to Printful during checkout completion: {str(e)}")
         
         # Update order status to indicate Printful submission failed
         previous_fulfillment_status = order.fulfillment_status
@@ -483,13 +496,130 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
             previous_fulfillment_status=previous_fulfillment_status,
             new_fulfillment_status='error',
             change_reason="printful_submission_error",
-            change_source="printful",
-            notes=f"Error submitting order to Printful: {str(e)}",
+            change_source="stripe",
+            notes=f"Error submitting order to Printful during checkout completion: {str(e)}",
             change_metadata={
                 "error": str(e),
-                "printful_order_id": order.printful_order_id
+                "printful_order_id": order.printful_order_id,
+                "checkout_session_id": checkout_session_id,
+                "payment_intent_id": payment_intent_id
             }
         )
+
+async def handle_payment_succeeded(payment_intent, db: AsyncSession):
+    """
+    Handle a successful payment (payment status update only)
+    Note: Order fulfillment is now handled by checkout.session.completed
+    """
+    # Get order from payment intent metadata
+    order_id = payment_intent.get('metadata', {}).get('order_id')
+    if not order_id:
+        return
+    
+    # Get the payment intent ID and amount
+    payment_intent_id = payment_intent.get('id')
+    payment_amount = payment_intent.get('amount', 0)
+    
+    # Update order payment status
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.id == int(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        return
+    
+    # Verify that the payment matches the order
+    payment_mismatch = False
+    mismatch_reason = None
+    
+    # Verify that the payment amount matches the order total (with tolerance)
+    amount_difference = abs(payment_amount - order.total_amount)
+    if amount_difference > PAYMENT_TOLERANCE_CENTS:
+        payment_mismatch = True
+        mismatch_reason = f"Payment amount ({payment_amount}) differs from order total ({order.total_amount}) by {amount_difference} cents (exceeds tolerance of {PAYMENT_TOLERANCE_CENTS} cents)"
+    
+    # Verify that the payment intent ID matches what's stored in the order
+    if order.stripe_payment_intent_id and payment_intent_id != order.stripe_payment_intent_id:
+        payment_mismatch = True
+        mismatch_reason = f"Payment intent ID ({payment_intent_id}) does not match order's payment intent ID ({order.stripe_payment_intent_id})"
+    
+    # If there's a payment mismatch, mark it as discrepancy
+    if payment_mismatch:
+        # Log the discrepancy
+        await log_error(
+            db=db,
+            module="payments",
+            function="handle_payment_succeeded",
+            message=f"Payment mismatch for order {order_id}: {mismatch_reason}",
+            level="ERROR",
+            related_order_id=int(order_id)
+        )
+        
+        # Mark the order as having a payment discrepancy
+        previous_payment_status = order.payment_status
+        previous_status = order.status
+        order.payment_status = 'discrepancy'
+        order.status = 'on_hold'
+        await db.commit()
+        
+        # Log the payment discrepancy status change
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=previous_status,
+            new_status='on_hold',
+            previous_payment_status=previous_payment_status,
+            new_payment_status='discrepancy',
+            previous_fulfillment_status=order.fulfillment_status,
+            new_fulfillment_status=order.fulfillment_status,
+            change_reason="payment_discrepancy",
+            change_source="stripe",
+            notes=f"Payment discrepancy detected: {mismatch_reason}",
+            change_metadata={
+                "payment_intent_id": payment_intent.get('id'),
+                "discrepancy_reason": mismatch_reason
+            }
+        )
+        return
+    
+    # Update order payment status
+    previous_payment_status = order.payment_status
+    order.payment_status = 'paid'
+    await db.commit()
+    
+    # Prepare notes and metadata for logging
+    notes = "Payment successfully completed"
+    payment_metadata = {
+        "payment_intent_id": payment_intent.get('id'),
+        "payment_amount": payment_amount,
+        "order_total": order.total_amount
+    }
+    
+    # Add note if payment was within tolerance but not exact
+    if payment_amount != order.total_amount:
+        amount_difference = abs(payment_amount - order.total_amount)
+        notes += f" (amount difference: {amount_difference} cents, within tolerance)"
+        payment_metadata["amount_difference"] = amount_difference
+        payment_metadata["within_tolerance"] = True
+    
+    # Log the payment success status change
+    await log_order_status_change(
+        db=db,
+        order_id=order.id,
+        previous_status=order.status,
+        new_status=order.status,
+        previous_payment_status=previous_payment_status,
+        new_payment_status='paid',
+        previous_fulfillment_status=order.fulfillment_status,
+        new_fulfillment_status=order.fulfillment_status,
+        change_reason="payment_succeeded",
+        change_source="stripe",
+        notes=notes,
+        change_metadata=payment_metadata
+    )
 
 async def handle_payment_failed(payment_intent, db: AsyncSession):
     """
@@ -533,3 +663,365 @@ async def handle_payment_failed(payment_intent, db: AsyncSession):
                 "failure_reason": payment_intent.get('last_payment_error', {}).get('message', 'Unknown error')
             }
         ) 
+
+async def handle_payment_canceled(payment_intent, db: AsyncSession):
+    """
+    Handle a canceled payment intent
+    """
+    # Get order from payment intent metadata
+    order_id = payment_intent.get('metadata', {}).get('order_id')
+    if not order_id:
+        return
+    
+    # Get the payment intent ID
+    payment_intent_id = payment_intent.get('id')
+    cancellation_reason = payment_intent.get('cancellation_reason', 'Unknown')
+    
+    # Update order payment status
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.id == int(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        return
+    
+    previous_payment_status = order.payment_status
+    previous_status = order.status
+    previous_fulfillment_status = order.fulfillment_status
+    
+    # Update order status
+    order.payment_status = 'canceled'
+    order.status = 'canceled'
+    
+    # Try to cancel the Printful order if it exists and hasn't shipped
+    printful_canceled = False
+    cancellation_error = None
+    
+    if order.printful_order_id and order.fulfillment_status in ['draft', 'pending']:
+        try:
+            import printful_client
+            cancel_result = await printful_client.cancel_printful_order_async(
+                order_id=order.printful_order_id,
+                store=None,  # Will use default store
+                db=db,
+                related_order_id=order.id
+            )
+            order.fulfillment_status = 'canceled'
+            printful_canceled = True
+        except Exception as e:
+            cancellation_error = str(e)
+            # Don't fail the webhook if Printful cancellation fails
+            await log_error(
+                db=db,
+                module="payments",
+                function="handle_payment_canceled",
+                message=f"Failed to cancel Printful order {order.printful_order_id}: {str(e)}",
+                level="WARNING",
+                related_order_id=int(order_id)
+            )
+    
+    await db.commit()
+    
+    # Log the payment cancellation status change
+    notes = f"Payment intent canceled. Reason: {cancellation_reason}"
+    if printful_canceled:
+        notes += ". Printful order also canceled."
+    elif cancellation_error:
+        notes += f". Failed to cancel Printful order: {cancellation_error}"
+    
+    await log_order_status_change(
+        db=db,
+        order_id=order.id,
+        previous_status=previous_status,
+        new_status='canceled',
+        previous_payment_status=previous_payment_status,
+        new_payment_status='canceled',
+        previous_fulfillment_status=previous_fulfillment_status,
+        new_fulfillment_status=order.fulfillment_status,
+        change_reason="payment_canceled",
+        change_source="stripe",
+        notes=notes,
+        change_metadata={
+            "payment_intent_id": payment_intent_id,
+            "cancellation_reason": cancellation_reason,
+            "printful_canceled": printful_canceled,
+            "cancellation_error": cancellation_error
+        }
+    )
+
+async def handle_charge_succeeded(charge, db: AsyncSession):
+    """
+    Handle a successful charge (confirmation of payment_intent.succeeded)
+    This provides additional validation that the charge was actually processed
+    """
+    # Get order from charge metadata
+    order_id = charge.get('metadata', {}).get('order_id')
+    if not order_id:
+        return
+    
+    # Get charge details
+    charge_id = charge.get('id')
+    charge_amount = charge.get('amount', 0)
+    payment_intent_id = charge.get('payment_intent')
+    
+    # Update order payment status
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.id == int(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        return
+    
+    # Verify charge details match the order
+    charge_mismatch = False
+    mismatch_reason = None
+    
+    # Verify that the charge amount matches the order total (with tolerance)
+    amount_difference = abs(charge_amount - order.total_amount)
+    if amount_difference > PAYMENT_TOLERANCE_CENTS:
+        charge_mismatch = True
+        mismatch_reason = f"Charge amount ({charge_amount}) differs from order total ({order.total_amount}) by {amount_difference} cents (exceeds tolerance of {PAYMENT_TOLERANCE_CENTS} cents)"
+    
+    if order.stripe_payment_intent_id and payment_intent_id != order.stripe_payment_intent_id:
+        charge_mismatch = True
+        mismatch_reason = f"Payment intent ID ({payment_intent_id}) does not match order's payment intent ID ({order.stripe_payment_intent_id})"
+    
+    # If there's a mismatch, log it but don't override payment_intent.succeeded handling
+    if charge_mismatch:
+        await log_error(
+            db=db,
+            module="payments",
+            function="handle_charge_succeeded",
+            message=f"Charge verification mismatch for order {order_id}: {mismatch_reason}",
+            level="WARNING",
+            related_order_id=int(order_id)
+        )
+        return
+    
+    # If payment status is not already 'paid', this might be a retry or duplicate
+    # Log the charge success but don't change status if already processed
+    if order.payment_status == 'paid':
+        # Prepare notes and metadata for logging
+        notes = f"Charge confirmed for already paid order (charge_id: {charge_id})"
+        charge_metadata = {
+            "charge_id": charge_id,
+            "payment_intent_id": payment_intent_id,
+            "charge_amount": charge_amount,
+            "order_total": order.total_amount
+        }
+        
+        # Add note if charge was within tolerance but not exact
+        if charge_amount != order.total_amount:
+            amount_difference = abs(charge_amount - order.total_amount)
+            notes += f" (amount difference: {amount_difference} cents, within tolerance)"
+            charge_metadata["amount_difference"] = amount_difference
+            charge_metadata["within_tolerance"] = True
+        
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=order.status,
+            new_status=order.status,
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=order.fulfillment_status,
+            new_fulfillment_status=order.fulfillment_status,
+            change_reason="charge_confirmed",
+            change_source="stripe",
+            notes=notes,
+            change_metadata=charge_metadata
+        )
+    else:
+        # This shouldn't happen if payment_intent.succeeded was processed first
+        # But handle it gracefully
+        await log_error(
+            db=db,
+            module="payments", 
+            function="handle_charge_succeeded",
+            message=f"Received charge.succeeded for order {order_id} with payment_status '{order.payment_status}' - this may indicate webhook ordering issues",
+            level="WARNING",
+            related_order_id=int(order_id)
+        )
+
+async def handle_charge_failed(charge, db: AsyncSession):
+    """
+    Handle a failed charge
+    """
+    # Get order from charge metadata
+    order_id = charge.get('metadata', {}).get('order_id')
+    if not order_id:
+        return
+    
+    # Get charge details
+    charge_id = charge.get('id')
+    payment_intent_id = charge.get('payment_intent')
+    failure_code = charge.get('failure_code', 'unknown')
+    failure_message = charge.get('failure_message', 'Unknown error')
+    
+    # Update order payment status
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.id == int(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        return
+    
+    previous_payment_status = order.payment_status
+    previous_status = order.status
+    
+    # Update order status to failed
+    order.payment_status = 'failed'
+    order.status = 'failed'
+    await db.commit()
+    
+    # Log the charge failure status change
+    await log_order_status_change(
+        db=db,
+        order_id=order.id,
+        previous_status=previous_status,
+        new_status='failed',
+        previous_payment_status=previous_payment_status,
+        new_payment_status='failed',
+        previous_fulfillment_status=order.fulfillment_status,
+        new_fulfillment_status=order.fulfillment_status,
+        change_reason="charge_failed",
+        change_source="stripe",
+        notes=f"Charge failed. Code: {failure_code}, Message: {failure_message}",
+        change_metadata={
+            "charge_id": charge_id,
+            "payment_intent_id": payment_intent_id,
+            "failure_code": failure_code,
+            "failure_message": failure_message
+        }
+    )
+
+async def handle_charge_refunded(charge, db: AsyncSession):
+    """
+    Handle a refunded charge
+    """
+    # Get order from charge metadata
+    order_id = charge.get('metadata', {}).get('order_id')
+    if not order_id:
+        return
+    
+    # Get charge and refund details
+    charge_id = charge.get('id')
+    payment_intent_id = charge.get('payment_intent')
+    refunds = charge.get('refunds', {}).get('data', [])
+    total_refunded = sum(refund.get('amount', 0) for refund in refunds)
+    charge_amount = charge.get('amount', 0)
+    
+    # Determine if this is a full or partial refund
+    is_full_refund = total_refunded >= charge_amount
+    
+    # Update order payment status
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.id == int(order_id))
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        return
+    
+    previous_payment_status = order.payment_status
+    previous_status = order.status
+    previous_fulfillment_status = order.fulfillment_status
+    
+    # Update order status based on refund type
+    if is_full_refund:
+        order.payment_status = 'refunded'
+        order.status = 'refunded'
+    else:
+        order.payment_status = 'partially_refunded'
+        # Keep the order status as is for partial refunds unless it's still processing
+        if order.status in ['pending', 'processing']:
+            order.status = 'on_hold'
+    
+    # Try to cancel the Printful order if it's a full refund and hasn't shipped
+    printful_canceled = False
+    cancellation_error = None
+    
+    if is_full_refund and order.printful_order_id and order.fulfillment_status in ['draft', 'pending']:
+        try:
+            import printful_client
+            cancel_result = await printful_client.cancel_printful_order_async(
+                order_id=order.printful_order_id,
+                store=None,  # Will use default store
+                db=db,
+                related_order_id=order.id
+            )
+            order.fulfillment_status = 'canceled'
+            printful_canceled = True
+        except Exception as e:
+            cancellation_error = str(e)
+            # Don't fail the webhook if Printful cancellation fails
+            await log_error(
+                db=db,
+                module="payments",
+                function="handle_charge_refunded",
+                message=f"Failed to cancel Printful order {order.printful_order_id} after refund: {str(e)}",
+                level="WARNING",
+                related_order_id=int(order_id)
+            )
+    
+    await db.commit()
+    
+    # Build notes for logging
+    refund_type = "Full" if is_full_refund else "Partial"
+    notes = f"{refund_type} refund processed. Refunded: ${total_refunded/100:.2f} of ${charge_amount/100:.2f}"
+    
+    if is_full_refund:
+        if printful_canceled:
+            notes += ". Printful order canceled."
+        elif cancellation_error:
+            notes += f". Failed to cancel Printful order: {cancellation_error}"
+        elif order.fulfillment_status not in ['draft', 'pending']:
+            notes += f". Printful order not canceled (status: {order.fulfillment_status})."
+    
+    # Collect refund metadata
+    refund_metadata = {
+        "charge_id": charge_id,
+        "payment_intent_id": payment_intent_id,
+        "total_refunded": total_refunded,
+        "charge_amount": charge_amount,
+        "is_full_refund": is_full_refund,
+        "refund_count": len(refunds),
+        "printful_canceled": printful_canceled,
+        "cancellation_error": cancellation_error
+    }
+    
+    # Add individual refund details
+    for i, refund in enumerate(refunds):
+        refund_metadata[f"refund_{i+1}"] = {
+            "id": refund.get('id'),
+            "amount": refund.get('amount'),
+            "reason": refund.get('reason'),
+            "status": refund.get('status')
+        }
+    
+    # Log the refund status change
+    await log_order_status_change(
+        db=db,
+        order_id=order.id,
+        previous_status=previous_status,
+        new_status=order.status,
+        previous_payment_status=previous_payment_status,
+        new_payment_status=order.payment_status,
+        previous_fulfillment_status=previous_fulfillment_status,
+        new_fulfillment_status=order.fulfillment_status,
+        change_reason="charge_refunded",
+        change_source="stripe",
+        notes=notes,
+        change_metadata=refund_metadata
+    ) 

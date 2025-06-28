@@ -4,13 +4,14 @@
 
 The following webhook events should be configured in your Stripe Dashboard (Developers > Webhooks) to be sent to our API endpoint:
 
-### Core Payment Events (Essential)
-- `payment_intent.succeeded` - Triggered when payment is successfully completed
-- `payment_intent.payment_failed` - Triggered when payment attempt fails
-- `payment_intent.canceled` - Triggered when payment intent is canceled
-- `charge.succeeded` - Triggered when charge is successfully completed
-- `charge.failed` - Triggered when charge fails
-- `charge.refunded` - Triggered when a charge is refunded
+### Core Payment Events (Essential) ✅ **IMPLEMENTED**
+- `checkout.session.completed` ✅ - **PRIMARY FULFILLMENT TRIGGER** - Submits orders to Printful
+- `payment_intent.succeeded` ✅ - Updates payment status to 'paid' (payment status only)
+- `payment_intent.payment_failed` ✅ - Triggered when payment attempt fails
+- `payment_intent.canceled` ✅ - Triggered when payment intent is canceled
+- `charge.succeeded` ✅ - Triggered when charge is successfully completed
+- `charge.failed` ✅ - Triggered when charge fails
+- `charge.refunded` ✅ - Triggered when a charge is refunded
 
 ### Customer Management (Recommended)
 - `customer.created` - Triggered when a new customer is created
@@ -53,6 +54,41 @@ stripe listen --forward-to localhost:8000/payments/webhook
 ```
 
 The Stripe CLI will provide a webhook signing secret for testing.
+
+## Fulfillment Workflow
+
+### Primary Fulfillment Trigger: `checkout.session.completed`
+
+We use `checkout.session.completed` as the **primary trigger** for order fulfillment and Printful submission. This approach offers several advantages:
+
+**Why `checkout.session.completed` instead of `payment_intent.succeeded`?**
+- ✅ **Single Event Guarantee**: Fires exactly once when checkout completes
+- ✅ **Complete Transaction Signal**: Indicates entire checkout process is finished  
+- ✅ **Stripe's Recommendation**: Official best practice for fulfillment triggers
+- ✅ **Better Edge Case Handling**: Works with async payment methods and complex flows
+
+### Event Handler Responsibilities
+
+| Event | Purpose | Actions |
+|-------|---------|---------|
+| `checkout.session.completed` | **Order Fulfillment** | • Submit order to Printful<br/>• Create draft/confirm order<br/>• Update fulfillment status |
+| `payment_intent.succeeded` | **Payment Status** | • Update payment status to 'paid'<br/>• Log payment confirmation |
+| Other events | **Status Updates** | • Handle failures, cancellations, refunds |
+
+### Order Processing Flow
+
+1. **Customer completes checkout** → `checkout.session.completed` webhook
+2. **Order submitted to Printful** → Status: `pending` (prod) or `draft` (dev)
+3. **Payment confirmed** → `payment_intent.succeeded` webhook (payment status update)
+4. **Additional events** → Handle edge cases (failures, refunds, etc.)
+
+## Payment Tolerance
+
+The webhook handlers include a payment tolerance feature to handle small amount discrepancies (e.g., from rounding differences or minor fees). Payments within **5 cents** of the order total are automatically accepted.
+
+This tolerance can be adjusted by modifying the `PAYMENT_TOLERANCE_CENTS` constant in `routers/payments.py`.
+
+All payments that fall within tolerance but aren't exact matches are logged with detailed information for audit purposes.
 
 ## Logging
 

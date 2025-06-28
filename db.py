@@ -123,7 +123,7 @@ class Order(Base):
     # Payment related fields
     payment_id = Column(String(255), nullable=True)  # External payment reference (legacy)
     stripe_payment_intent_id = Column(String(255), nullable=True)
-    payment_status = Column(String(50), nullable=False, default='unpaid')  # unpaid, paid, refunded, failed
+    payment_status = Column(String(50), nullable=False, default='unpaid')  # unpaid, pending, paid, failed, canceled, refunded, partially_refunded, discrepancy
     
     # Printful related fields
     printful_order_id = Column(String(255), nullable=True)
