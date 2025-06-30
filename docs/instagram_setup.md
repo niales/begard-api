@@ -1,67 +1,71 @@
-# Instagram Feed Integration Setup
+# Instagram Setup Guide
 
-This document outlines the steps needed to set up the Instagram feed integration for the Begard API.
+## Important Update (December 2024)
 
-## Prerequisites
+**Instagram Basic Display API has been deprecated as of December 4, 2024.** Personal Instagram accounts can no longer connect to third-party applications. You must convert your account to a **Business** or **Creator** account to continue using Instagram integration.
 
-1. An Instagram Business or Creator account
-2. A Facebook Developer account (to manage the app)
-3. A Facebook Page connected to your Instagram account
+## Step 1: Convert to Business/Creator Account
 
-## Setup Steps
+1. Open the Instagram app on your phone
+2. Go to your profile
+3. Tap the three lines (☰) in the top right corner
+4. Select "Account type and tools" under "For professionals"
+5. Choose "Switch to professional account"
+6. Select either "Business" or "Creator" (both work with our API)
+7. Follow the prompts to complete the setup
 
-### 1. Create a Facebook App
+## Step 2: Get Access Token
 
-1. Go to [Facebook Developers](https://developers.facebook.com/)
-2. Click "My Apps" > "Create App"
-3. Select "Consumer" or "Business" as the app type
-4. Follow the steps to create your app
+### Option A: Direct Instagram Login (Recommended for Creator Accounts)
+1. Go to [Facebook for Developers](https://developers.facebook.com/)
+2. Create an app and add Instagram Graph API
+3. Use Instagram Login to get an access token
+4. This method works for both Business and Creator accounts
 
-### 2. Add Instagram Basic Display to your App
+### Option B: Facebook Login (For Business Accounts)
+1. Connect your Instagram Business account to a Facebook Page
+2. Use Facebook Login to get an access token that includes Instagram permissions
+3. This method provides additional features like hashtag feeds
 
-1. In your app dashboard, click "Add Products" in the left sidebar
-2. Find "Instagram Basic Display" and click "Set Up"
-3. Configure the basic display settings
-4. Add the following OAuth redirect URL:
-   - `FRONTEND_URL/instagram-auth` (e.g., `http://localhost:3000/instagram-auth`)
+## Step 3: Set Environment Variable
 
-### 3. Get User Access Token
+Add your access token to your environment:
 
-1. Add a test user (yourself) to the app
-2. Generate a user access token with the following permissions:
-   - `instagram_graph_user_profile`
-   - `instagram_graph_user_media`
-3. Use the Token Debug tool to verify the token and its permissions
-4. Exchange for a long-lived access token (valid for 60 days)
-
-### 4. Set Up Environment Variables
-
-Add the following environment variables to your Begard API:
-
-```
-INSTAGRAM_APP_ID=your_app_id
-INSTAGRAM_APP_SECRET=your_app_secret
-INSTAGRAM_ACCESS_TOKEN=your_long_lived_access_token
+```bash
+export INSTAGRAM_ACCESS_TOKEN="your_access_token_here"
 ```
 
-### 5. Token Refresh (Optional)
+## Supported Account Types
 
-For production, you should implement a token refresh mechanism to automatically renew the access token before it expires.
+- ✅ **Business Account** (via Facebook or Instagram login)
+- ✅ **Creator Account** (via Instagram login)
+- ❌ **Personal Account** (no longer supported)
 
-## Testing
+## API Endpoints Used
 
-1. After setting up the environment variables, restart the API server
-2. Access the Instagram feed endpoint: `GET /instagram/feed`
-3. Verify that the API returns your latest Instagram posts
+- **Business accounts (via Facebook)**: `https://graph.facebook.com/{instagram-account-id}/media`
+- **Creator accounts (direct)**: `https://graph.instagram.com/me/media`
 
 ## Troubleshooting
 
-- If no data is returned, check the Instagram access token
-- Ensure your Instagram account has public posts
-- Check API logs for any error messages
-- Verify permissions on your Instagram account and Facebook app
+### "Personal accounts are no longer supported" Error
+Convert your account to Business or Creator using the steps above.
 
-## References
+### "No Instagram Business Account found" Error
+If using Facebook login, ensure your Instagram account is properly connected to your Facebook page.
 
-- [Instagram Basic Display API Documentation](https://developers.facebook.com/docs/instagram-basic-display-api)
-- [Instagram Graph API Documentation](https://developers.facebook.com/docs/instagram-api) 
+### Token Expired Error
+Access tokens need to be refreshed periodically. Implement token refresh logic or regenerate tokens as needed.
+
+## Benefits of Professional Accounts
+
+- **Analytics**: Detailed insights about your audience and content performance
+- **Contact Options**: Display contact buttons on your profile
+- **Promotional Tools**: Access to advertising and promotional features
+- **API Access**: Ability to integrate with third-party services like this one
+
+## Need Help?
+
+- [Instagram Help Center - Professional Accounts](https://help.instagram.com/502981923235522)
+- [Facebook for Developers - Instagram Graph API](https://developers.facebook.com/docs/instagram-api/)
+- [Instagram Creator Account Guide](https://business.instagram.com/getting-started) 
