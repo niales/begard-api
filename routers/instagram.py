@@ -4,7 +4,7 @@ from sqlalchemy.future import select
 from sqlalchemy import and_
 from db import get_db, InstagramAccount
 from services.instagram import get_instagram_feed, store_instagram_account, refresh_instagram_token
-from auth import get_current_superuser
+from auth import current_superuser
 from typing import List, Optional
 from pydantic import BaseModel
 from datetime import datetime
@@ -54,7 +54,7 @@ async def get_feed(db: AsyncSession = Depends(get_db)):
 @router.post("/admin/token")
 async def add_instagram_token(
     token_data: InstagramTokenRequest,
-    current_user=Depends(get_current_superuser),
+    current_user=Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
     """Add or update Instagram token (Admin only)"""
@@ -84,7 +84,7 @@ async def add_instagram_token(
 
 @router.get("/admin/accounts", response_model=List[InstagramAccountResponse])
 async def list_instagram_accounts(
-    current_user=Depends(get_current_superuser),
+    current_user=Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
     """List all Instagram accounts (Admin only)"""
@@ -116,7 +116,7 @@ async def list_instagram_accounts(
 
 @router.get("/admin/status", response_model=InstagramStatusResponse)
 async def get_instagram_status(
-    current_user=Depends(get_current_superuser),
+    current_user=Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
     """Get current Instagram account status (Admin only)"""
@@ -171,7 +171,7 @@ async def get_instagram_status(
 @router.post("/admin/refresh/{account_id}")
 async def refresh_instagram_token_endpoint(
     account_id: int,
-    current_user=Depends(get_current_superuser),
+    current_user=Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
     """Manually refresh Instagram token for specific account (Admin only)"""
@@ -215,7 +215,7 @@ async def refresh_instagram_token_endpoint(
 @router.delete("/admin/accounts/{account_id}")
 async def deactivate_instagram_account(
     account_id: int,
-    current_user=Depends(get_current_superuser),
+    current_user=Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
     """Deactivate Instagram account (Admin only)"""
