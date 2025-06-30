@@ -48,10 +48,7 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Configure CORS
-origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:8080").split(",")
-origins = [origin.strip() for origin in origins]  # Clean up any extra whitespace
-
-print(f"[CORS] Configured origins: {origins}")  # Debug logging
+origins = os.getenv("FRONTEND_URL", "http://localhost:3000,http://localhost:8080").split(",")
 
 app.add_middleware(
     CORSMiddleware,
