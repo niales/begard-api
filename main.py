@@ -12,6 +12,7 @@ from pydantic import BaseModel
 import os
 import secrets
 from enum import Enum
+import asyncio
 from admin import router as admin_router
 from routers.orders import router as orders_router
 from routers.addresses import router as addresses_router
@@ -41,211 +42,176 @@ class UserRegisterRead(UserRead):
 
 app = FastAPI()
 
-# Add CORS middleware
+# Rate limiting setup
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+# Configure CORS
+origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:8080").split(",")
+origins = [origin.strip() for origin in origins]  # Clean up any extra whitespace
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Add SlowAPI rate limiting middleware
-limiter = Limiter(key_func=get_remote_address)
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-
-# In-memory cache for individual product detail responses
-_product_detail_cache = {}
-PRODUCT_DETAIL_CACHE_DURATION = timedelta(minutes=30)
-
-# In-memory cache for full products list response
-_products_list_cache = {
-    'data': None,
-    'timestamp': None
-}
-PRODUCTS_LIST_CACHE_DURATION = timedelta(minutes=30)
-
-async def enrich_product_detail_from_db(product_detail: ProductDetailResponse, db: AsyncSession) -> ProductDetailResponse:
-    """Enrich product detail with additional data from our database"""
-    if product_detail.sync_product and product_detail.sync_product.id:
-        # Look up the product in our database
-        stmt = select(EnrichedProduct).where(
-            EnrichedProduct.product_id == str(product_detail.sync_product.id),
-            EnrichedProduct.source == 'printful'
-        )
-        result = await db.execute(stmt)
-        enriched_product = result.scalars().first()
-        
-        if enriched_product:
-            product_detail.audience = enriched_product.audience
-            product_detail.category = enriched_product.category
-            product_detail.featured = enriched_product.featured
-            product_detail.begard_approved = enriched_product.begard_approved
-            product_detail.custom_description = enriched_product.description
-            
-        # If we have sync_variants, enrich them too
-        if product_detail.sync_variants:
-            # Convert SyncVariant to Variant for enrichment
-            variants = []
-            for sv in product_detail.sync_variants:
-                # Only include variants that have color information
-                if sv.color or (sv.options and any(opt.get('name', '').lower() == 'color' for opt in sv.options if isinstance(opt, dict))):
-                    variant = Variant(
-                        id=sv.id or 0,
-                        product_id=product_detail.sync_product.id,
-                        name=sv.name or "",
-                        color=sv.color,
-                        size=sv.size,
-                        options=sv.options
-                    )
-                    variants.append(variant)
-            
-            # Enrich variants if we have any
-            if variants:
-                enriched_variants = await enrich_variants_from_db_async(
-                    variants, 
-                    str(product_detail.sync_product.id), 
-                    db
-                )
-                
-                # Create a map for faster lookup
-                variant_approval_map = {v.id: v.begard_approved for v in enriched_variants}
-                
-                # Apply enrichment back to the SyncVariants
-                for sv in product_detail.sync_variants:
-                    if sv.id in variant_approval_map:
-                        sv.begard_approved = variant_approval_map[sv.id]
-    
-    return product_detail
-
-@app.get("/health")
-async def health():
-    return {"status": "ok"}
-
-@app.get("/products", response_model=ProductsResponse)
-async def get_products(db: AsyncSession = Depends(get_db)) -> ProductsResponse:
-    now = datetime.now(timezone.utc)
-    # Check products list cache
-    if (
-        _products_list_cache['data'] is not None and
-        _products_list_cache['timestamp'] is not None and
-        now - _products_list_cache['timestamp'] < PRODUCTS_LIST_CACHE_DURATION
-    ):
-        return _products_list_cache['data']
-    
-    try:
-        # Get Printful store information
-        store = await printful_client.get_printful_store_async(db)
-        
-        # Fetch products from Printful
-        printful_data = await printful_client.fetch_printful_products_async(store, db)
-        
-        # Convert to our models
-        products = printful_client.convert_printful_products_to_models(printful_data)
-        
-        # Enrich products with our database data
-        products = await enrich_products_from_db_async(products, db)
-        
-        # Build response
-        products_response = ProductsResponse(products=products)
-        
-        # Update cache
-        _products_list_cache['data'] = products_response
-        _products_list_cache['timestamp'] = now
-        
-        return products_response
-    except ValueError as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
-
-@app.get("/products/{product_id}", response_model=ProductDetailResponse)
-async def get_product(product_id: int, db: AsyncSession = Depends(get_db)) -> ProductDetailResponse:
-    now = datetime.now(timezone.utc)
-    # Check product detail cache
-    cache_entry = _product_detail_cache.get(product_id)
-    if cache_entry:
-        cached_response, cached_time = cache_entry
-        if now - cached_time < PRODUCT_DETAIL_CACHE_DURATION:
-            return cached_response
-    
-    try:
-        # Get Printful store information
-        store = await printful_client.get_printful_store_async(db)
-        
-        # Fetch product detail from Printful
-        printful_data = await printful_client.fetch_printful_product_detail_async(product_id, store)
-        
-        # Convert to our model
-        product_detail = printful_client.convert_printful_product_detail_to_model(printful_data)
-        
-        # Enrich product detail with our database data
-        product_detail = await enrich_product_detail_from_db(product_detail, db)
-        
-        # Update cache
-        _product_detail_cache[product_id] = (product_detail, now)
-        
-        return product_detail
-    except ValueError as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
-
-# Include the routers
+# Include routers
 app.include_router(admin_router)
 app.include_router(variant_admin_router)
 app.include_router(orders_router)
 app.include_router(addresses_router)
 app.include_router(payments_router)
 app.include_router(webhooks_router)
-app.include_router(instagram_router)
 app.include_router(printful_webhook_router)
+app.include_router(instagram_router, prefix="/instagram", tags=["instagram"])
 
-# Include FastAPI-Users routers
+# FastAPI-Users routers
 app.include_router(
     fastapi_users.get_auth_router(jwt_auth_backend),
     prefix="/auth/jwt",
     tags=["auth"],
 )
+
 app.include_router(
     fastapi_users.get_auth_router(cookie_auth_backend),
     prefix="/auth/cookie",
     tags=["auth"],
 )
 
-# Import and include the custom auth router with CAPTCHA-protected registration
-app.include_router(custom_auth_router)
+app.include_router(
+    fastapi_users.get_register_router(UserRead, UserCreate),
+    prefix="/auth",
+    tags=["auth"],
+)
 
-# Include the FastAPI-Users registration router - this will have lower priority
-# than our custom router since routes are matched in order of registration
-app.include_router(
-    fastapi_users.get_register_router(UserRegisterResponse, UserCreate),
-    prefix="/auth",
-    tags=["auth"],
-)
-# Add the verify router
-app.include_router(
-    fastapi_users.get_verify_router(UserRegisterResponse),
-    prefix="/auth",
-    tags=["auth"],
-)
-# Add the reset password router
 app.include_router(
     fastapi_users.get_reset_password_router(),
     prefix="/auth",
     tags=["auth"],
 )
-app.include_router(limited_auth_router)
 
-# First import and include the custom users router so it takes precedence
+app.include_router(
+    fastapi_users.get_verify_router(UserRead),
+    prefix="/auth",
+    tags=["auth"],
+)
+
+# Custom routers
+app.include_router(custom_auth_router)
+app.include_router(limited_auth_router)
 app.include_router(users_router)
 
-# Then include the general FastAPI-Users router (our custom routes will be matched first)
-app.include_router(
-    fastapi_users.get_users_router(
-        UserRead, 
-        UserUpdate,
-    ),
-    prefix="/users",
-    tags=["users"],
-)
+# Product status
+class ProductStatus(str, Enum):
+    OUT_OF_STOCK = "out_of_stock"
+    LOW_STOCK = "low_stock"
+    IN_STOCK = "in_stock"
+
+# Product source for filtering
+class ProductSource(str, Enum):
+    PRINTFUL = "printful"
+
+# API Key security scheme
+API_KEY_HEADER = "X-API-Key"
+
+class RootResponse(BaseModel):
+    message: str
+    status: str
+    timestamp: str
+
+@app.get("/", response_model=RootResponse)
+async def root():
+    return RootResponse(
+        message="Begard API is running",
+        status="active",
+        timestamp=datetime.now(timezone.utc).isoformat()
+    )
+
+def verify_api_key(api_key: str = Header(None, alias=API_KEY_HEADER)):
+    """Verify API key from header"""
+    expected_key = os.getenv("API_KEY")
+    if not expected_key:
+        raise HTTPException(status_code=500, detail="API key not configured")
+    if api_key != expected_key:
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    return api_key
+
+# Public product endpoints (no authentication required)
+
+@app.get("/products", response_model=ProductsResponse)
+@limiter.limit("30/minute")
+async def get_products(
+    request,
+    source: ProductSource = ProductSource.PRINTFUL,
+    status: Optional[ProductStatus] = None,
+    featured: Optional[bool] = None,
+    approved: Optional[bool] = None,
+    audience: Optional[str] = None,
+    category: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db)
+):
+    """Get products from specified source with optional filtering"""
+    if source == ProductSource.PRINTFUL:
+        try:
+            # Get from Printful
+            store = await printful_client.get_printful_store_async(db)
+            printful_data = await printful_client.fetch_printful_products_async(store, db)
+            products = printful_client.convert_printful_products_to_models(printful_data)
+            
+            # Apply database enrichments
+            products = await enrich_products_from_db_async(products, db, featured, approved, audience, category)
+            
+            # Apply pagination
+            paginated_products = products[offset:offset + limit]
+            
+            return ProductsResponse(
+                products=paginated_products,
+                total=len(products),
+                limit=limit,
+                offset=offset
+            )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Error fetching products: {str(e)}")
+    
+    raise HTTPException(status_code=400, detail="Unsupported product source")
+
+@app.get("/products/{product_id}", response_model=ProductDetailResponse)
+@limiter.limit("60/minute")
+async def get_product_detail(
+    request,
+    product_id: str,
+    source: ProductSource = ProductSource.PRINTFUL,
+    db: AsyncSession = Depends(get_db)
+):
+    """Get detailed product information by ID"""
+    if source == ProductSource.PRINTFUL:
+        try:
+            store = await printful_client.get_printful_store_async(db)
+            product_data = await printful_client.fetch_printful_product_detail_async(int(product_id), store, db)
+            product_detail = printful_client.convert_printful_product_detail_to_model(product_data)
+            
+            # Apply database enrichments
+            product_detail = await enrich_variants_from_db_async(product_detail, db)
+            
+            return product_detail
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Error fetching product detail: {str(e)}")
+    
+    raise HTTPException(status_code=400, detail="Unsupported product source")
+
+# Health check endpoint
+@app.get("/health")
+@limiter.limit("100/minute")
+async def health_check(request):
+    return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
 
 # If you want to add Google OAuth (requires Google OAuth credentials)
 # Uncomment this when you have Google credentials

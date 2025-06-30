@@ -38,6 +38,22 @@ class PrintfulStore(Base):
     store_id = Column(String(64), nullable=False)
     token_generation_date = Column(DateTime, nullable=False, default=datetime.utcnow)
 
+class InstagramAccount(Base):
+    __tablename__ = 'instagram_account'
+    id = Column(Integer, primary_key=True, index=True)
+    access_token = Column(String(1024), nullable=False)
+    account_id = Column(String(255), nullable=False)  # Instagram account ID
+    account_type = Column(String(32), nullable=False)  # 'business' or 'creator'
+    username = Column(String(255), nullable=True)  # Instagram username
+    token_expires_at = Column(DateTime, nullable=False)  # When the token expires
+    token_created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    last_refreshed_at = Column(DateTime, nullable=True)  # Last time token was refreshed
+    is_active = Column(Boolean, nullable=False, default=True)  # Is this account active
+    
+    # Optional fields for Facebook-connected accounts
+    facebook_page_id = Column(String(255), nullable=True)
+    instagram_business_account_id = Column(String(255), nullable=True)
+
 class User(SQLAlchemyBaseUserTable[int], Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, index=True)
