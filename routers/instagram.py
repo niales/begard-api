@@ -1,26 +1,250 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from typing import Optional
-from services.instagram import get_instagram_feed, InstagramFeed
-from slowapi import Limiter
-from slowapi.util import get_remote_address
-from auth import current_active_user
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy import and_
+from db import get_db, InstagramAccount
+from services.instagram import get_instagram_feed, store_instagram_account, refresh_instagram_token
+from auth import current_superuser
+from typing import List, Optional
+from pydantic import BaseModel
+from datetime import datetime
 
-router = APIRouter(prefix="/instagram", tags=["instagram"])
-limiter = Limiter(key_func=get_remote_address)
+router = APIRouter()
 
-@router.get("/feed", response_model=InstagramFeed)
-@limiter.limit("30/minute")
-async def read_instagram_feed(
-    request: Request,
-    refresh: Optional[bool] = Query(False, description="Force refresh the Instagram feed cache"),
-) -> InstagramFeed:
-    """
-    Get the latest Instagram feed.
-    
-    This endpoint fetches the latest posts from the connected Instagram account.
-    Results are cached for 1 hour by default.
-    """
+# Admin endpoints that require superuser authentication
+class InstagramTokenRequest(BaseModel):
+    access_token: str
+    account_id: str
+    account_type: str
+    username: Optional[str] = None
+    expires_in: Optional[int] = 5184000  # Default 60 days
+    facebook_page_id: Optional[str] = None
+    instagram_business_account_id: Optional[str] = None
+
+class InstagramAccountResponse(BaseModel):
+    id: int
+    account_id: str
+    account_type: str
+    username: Optional[str]
+    token_expires_at: datetime
+    token_created_at: datetime
+    last_refreshed_at: Optional[datetime]
+    is_active: bool
+    facebook_page_id: Optional[str]
+    instagram_business_account_id: Optional[str]
+
+class InstagramStatusResponse(BaseModel):
+    has_active_account: bool
+    account: Optional[InstagramAccountResponse] = None
+    token_needs_refresh: bool = False
+    token_age_days: Optional[int] = None
+
+@router.get("/feed")
+async def get_feed(db: AsyncSession = Depends(get_db)):
+    """Get Instagram feed"""
     try:
-        return await get_instagram_feed(force_refresh=refresh)
+        feed = await get_instagram_feed(db=db)
+        return feed
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error retrieving Instagram feed: {str(e)}") 
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch Instagram feed: {str(e)}"
+        )
+
+@router.post("/admin/token")
+async def add_instagram_token(
+    token_data: InstagramTokenRequest,
+    current_user=Depends(current_superuser),
+    db: AsyncSession = Depends(get_db)
+):
+    """Add or update Instagram token (Admin only)"""
+    try:
+        account = await store_instagram_account(
+            db=db,
+            access_token=token_data.access_token,
+            account_id=token_data.account_id,
+            account_type=token_data.account_type,
+            username=token_data.username,
+            expires_in=token_data.expires_in,
+            facebook_page_id=token_data.facebook_page_id,
+            instagram_business_account_id=token_data.instagram_business_account_id
+        )
+        
+        return {
+            "message": "Instagram token stored successfully",
+            "account_id": account.id,
+            "instagram_account_id": account.account_id,
+            "username": account.username
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to store Instagram token: {str(e)}"
+        )
+
+@router.get("/admin/accounts", response_model=List[InstagramAccountResponse])
+async def list_instagram_accounts(
+    current_user=Depends(current_superuser),
+    db: AsyncSession = Depends(get_db)
+):
+    """List all Instagram accounts (Admin only)"""
+    try:
+        stmt = select(InstagramAccount).order_by(InstagramAccount.last_refreshed_at.desc())
+        result = await db.execute(stmt)
+        accounts = result.scalars().all()
+        
+        return [
+            InstagramAccountResponse(
+                id=account.id,
+                account_id=account.account_id,
+                account_type=account.account_type,
+                username=account.username,
+                token_expires_at=account.token_expires_at,
+                token_created_at=account.token_created_at,
+                last_refreshed_at=account.last_refreshed_at,
+                is_active=account.is_active,
+                facebook_page_id=account.facebook_page_id,
+                instagram_business_account_id=account.instagram_business_account_id
+            )
+            for account in accounts
+        ]
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to list Instagram accounts: {str(e)}"
+        )
+
+@router.get("/admin/status", response_model=InstagramStatusResponse)
+async def get_instagram_status(
+    current_user=Depends(current_superuser),
+    db: AsyncSession = Depends(get_db)
+):
+    """Get current Instagram account status (Admin only)"""
+    try:
+        # Get active account
+        stmt = select(InstagramAccount).where(
+            InstagramAccount.is_active == True
+        ).order_by(InstagramAccount.last_refreshed_at.desc())
+        
+        result = await db.execute(stmt)
+        account = result.scalars().first()
+        
+        if not account:
+            return InstagramStatusResponse(
+                has_active_account=False
+            )
+        
+        # Calculate token age
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        token_creation_date = account.last_refreshed_at or account.token_created_at
+        token_age = now - token_creation_date
+        token_age_days = token_age.days
+        token_needs_refresh = token_age > timedelta(weeks=6)
+        
+        account_response = InstagramAccountResponse(
+            id=account.id,
+            account_id=account.account_id,
+            account_type=account.account_type,
+            username=account.username,
+            token_expires_at=account.token_expires_at,
+            token_created_at=account.token_created_at,
+            last_refreshed_at=account.last_refreshed_at,
+            is_active=account.is_active,
+            facebook_page_id=account.facebook_page_id,
+            instagram_business_account_id=account.instagram_business_account_id
+        )
+        
+        return InstagramStatusResponse(
+            has_active_account=True,
+            account=account_response,
+            token_needs_refresh=token_needs_refresh,
+            token_age_days=token_age_days
+        )
+        
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get Instagram status: {str(e)}"
+        )
+
+@router.post("/admin/refresh/{account_id}")
+async def refresh_instagram_token_endpoint(
+    account_id: int,
+    current_user=Depends(current_superuser),
+    db: AsyncSession = Depends(get_db)
+):
+    """Manually refresh Instagram token for specific account (Admin only)"""
+    try:
+        # Get the account
+        stmt = select(InstagramAccount).where(InstagramAccount.id == account_id)
+        result = await db.execute(stmt)
+        account = result.scalars().first()
+        
+        if not account:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Instagram account with ID {account_id} not found"
+            )
+        
+        # Refresh the token
+        refreshed_account = await refresh_instagram_token(db, account)
+        
+        if refreshed_account:
+            return {
+                "message": "Token refreshed successfully",
+                "account_id": refreshed_account.id,
+                "instagram_account_id": refreshed_account.account_id,
+                "new_expires_at": refreshed_account.token_expires_at,
+                "last_refreshed_at": refreshed_account.last_refreshed_at
+            }
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Failed to refresh token"
+            )
+            
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to refresh Instagram token: {str(e)}"
+        )
+
+@router.delete("/admin/accounts/{account_id}")
+async def deactivate_instagram_account(
+    account_id: int,
+    current_user=Depends(current_superuser),
+    db: AsyncSession = Depends(get_db)
+):
+    """Deactivate Instagram account (Admin only)"""
+    try:
+        # Get the account
+        stmt = select(InstagramAccount).where(InstagramAccount.id == account_id)
+        result = await db.execute(stmt)
+        account = result.scalars().first()
+        
+        if not account:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Instagram account with ID {account_id} not found"
+            )
+        
+        # Deactivate the account
+        account.is_active = False
+        await db.commit()
+        
+        return {
+            "message": "Instagram account deactivated successfully",
+            "account_id": account.id,
+            "instagram_account_id": account.account_id
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to deactivate Instagram account: {str(e)}"
+        ) 
