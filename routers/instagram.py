@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from fastapi.responses import StreamingResponse
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,8 @@ from datetime import datetime
 import logging
 import base64
 from urllib.parse import quote
+from PIL import Image
+import io
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +74,11 @@ async def get_feed(db: AsyncSession = Depends(get_db)):
         )
 
 @router.get("/proxy/image/{encoded_url}")
-async def proxy_instagram_image(encoded_url: str):
-    """Proxy Instagram images to avoid CORS issues"""
+async def proxy_instagram_image(
+    encoded_url: str,
+    size: str = Query("medium", description="Image size: small (150x150), medium (320x320), large (640x640), original")
+):
+    """Proxy Instagram images with server-side resizing to avoid CORS issues"""
     try:
         # Decode the original Instagram URL
         try:
@@ -102,10 +107,53 @@ async def proxy_instagram_image(encoded_url: str):
                 # Determine content type
                 content_type = response.headers.get("content-type", "image/jpeg")
                 
+                # Resize image if size parameter is specified
+                if size != "original":
+                    try:
+                        # Size mappings
+                        size_dimensions = {
+                            'small': (150, 150),
+                            'medium': (320, 320),
+                            'large': (640, 640)
+                        }
+                        
+                        if size in size_dimensions:
+                            target_size = size_dimensions[size]
+                            
+                            # Open image with Pillow
+                            image = Image.open(io.BytesIO(response.content))
+                            
+                            # Resize maintaining aspect ratio and crop to fit
+                            image.thumbnail(target_size, Image.Resampling.LANCZOS)
+                            
+                            # Create a new image with the exact target size and paste the resized image
+                            final_image = Image.new('RGB', target_size, (255, 255, 255))
+                            
+                            # Calculate position to center the image
+                            x = (target_size[0] - image.width) // 2
+                            y = (target_size[1] - image.height) // 2
+                            
+                            final_image.paste(image, (x, y))
+                            
+                            # Convert back to bytes
+                            img_buffer = io.BytesIO()
+                            final_image.save(img_buffer, format='JPEG', quality=85)
+                            resized_content = img_buffer.getvalue()
+                            
+                            logger.info(f"Resized Instagram image to {target_size}")
+                            
+                        else:
+                            resized_content = response.content
+                    except Exception as resize_error:
+                        logger.error(f"Failed to resize image: {resize_error}")
+                        resized_content = response.content
+                else:
+                    resized_content = response.content
+                
                 # Create streaming response with proper headers
                 return StreamingResponse(
-                    iter([response.content]),
-                    media_type=content_type,
+                    iter([resized_content]),
+                    media_type="image/jpeg",
                     headers={
                         "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
                         "Access-Control-Allow-Origin": "*",

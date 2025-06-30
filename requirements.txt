@@ -14,3 +14,4 @@ stripe
 slowapi
 httpx
 python-jose
+Pillow
