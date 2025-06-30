@@ -1,4 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import and_
@@ -8,6 +10,11 @@ from auth import current_superuser
 from typing import List, Optional
 from pydantic import BaseModel
 from datetime import datetime
+import logging
+import base64
+from urllib.parse import quote
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -41,14 +48,92 @@ class InstagramStatusResponse(BaseModel):
 
 @router.get("/feed")
 async def get_feed(db: AsyncSession = Depends(get_db)):
-    """Get Instagram feed"""
+    """Get Instagram feed with proxied image URLs to avoid CORS issues"""
     try:
         feed = await get_instagram_feed(db=db)
+        
+        # Replace media_url with proxied URLs (only if not already proxied)
+        for media_item in feed.data:
+            if media_item.media_url and media_item.media_url.startswith("https://"):
+                # Only encode original Instagram URLs, not already proxied ones
+                encoded_url = base64.urlsafe_b64encode(media_item.media_url.encode()).decode()
+                media_item.media_url = f"/instagram/proxy/image/{encoded_url}"
+            
+            # Also proxy thumbnail_url if it exists (only if not already proxied)
+            if media_item.thumbnail_url and media_item.thumbnail_url.startswith("https://"):
+                encoded_thumbnail_url = base64.urlsafe_b64encode(media_item.thumbnail_url.encode()).decode()
+                media_item.thumbnail_url = f"/instagram/proxy/image/{encoded_thumbnail_url}"
+        
         return feed
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch Instagram feed: {str(e)}"
+        )
+
+@router.get("/proxy/image/{encoded_url}")
+async def proxy_instagram_image(encoded_url: str):
+    """Proxy Instagram images to avoid CORS issues"""
+    try:
+        # Decode the original Instagram URL
+        try:
+            original_url = base64.urlsafe_b64decode(encoded_url.encode()).decode()
+        except Exception as e:
+            logger.error(f"Failed to decode image URL: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid image URL encoding"
+            )
+        
+        # Validate that this is an Instagram URL to prevent abuse
+        if not (original_url.startswith("https://scontent") and "cdninstagram.com" in original_url):
+            logger.warning(f"Attempted to proxy non-Instagram URL: {original_url}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid image source"
+            )
+        
+        # Fetch the image from Instagram
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            try:
+                response = await client.get(original_url)
+                response.raise_for_status()
+                
+                # Determine content type
+                content_type = response.headers.get("content-type", "image/jpeg")
+                
+                # Create streaming response with proper headers
+                return StreamingResponse(
+                    iter([response.content]),
+                    media_type=content_type,
+                    headers={
+                        "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
+                        "Access-Control-Allow-Origin": "*",
+                        "Access-Control-Allow-Methods": "GET",
+                        "Access-Control-Allow-Headers": "*",
+                    }
+                )
+                
+            except httpx.HTTPStatusError as e:
+                logger.error(f"Failed to fetch Instagram image: {e}")
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Image not found or expired"
+                )
+            except httpx.TimeoutException:
+                logger.error(f"Timeout fetching Instagram image: {original_url}")
+                raise HTTPException(
+                    status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                    detail="Image request timed out"
+                )
+                
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error proxying Instagram image: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to proxy image"
         )
 
 @router.post("/admin/token")
