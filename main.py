@@ -52,15 +52,34 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:8080")
 origins = [origin.strip() for origin in cors_origins.split(",")]
 
-print(f"[CORS] Configured origins: {origins}")
+print(f"[CORS] Environment variable CORS_ORIGINS: {repr(os.getenv('CORS_ORIGINS'))}")
+print(f"[CORS] Parsed origins: {origins}")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],  # More specific than "*"
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allow_headers=["*"],
 )
+
+# Add debugging middleware to see what origins are being sent
+@app.middleware("http")
+async def debug_cors(request: Request, call_next):
+    origin = request.headers.get("origin")
+    host = request.headers.get("host")
+    
+    print(f"[CORS DEBUG] Request origin: {repr(origin)}")
+    print(f"[CORS DEBUG] Request host: {repr(host)}")
+    print(f"[CORS DEBUG] Request URL: {request.url}")
+    
+    response = await call_next(request)
+    
+    # Check what CORS headers were set
+    cors_headers = {k: v for k, v in response.headers.items() if k.lower().startswith('access-control')}
+    print(f"[CORS DEBUG] Response CORS headers: {cors_headers}")
+    
+    return response
 
 # Include routers
 app.include_router(admin_router)
