@@ -47,14 +47,50 @@ limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-# Configure CORS
-origins = os.getenv("FRONTEND_URL", "http://localhost:3000,http://localhost:8080").split(",")
+# Configure CORS - Security-focused approach
+def get_allowed_origins():
+    """Get allowed CORS origins with automatic domain detection"""
+    origins = []
+    
+    # Always allow localhost for development
+    origins.extend(["http://localhost:3000", "http://localhost:8080"])
+    
+    # Get current environment from Railway
+    railway_env = os.getenv("RAILWAY_ENVIRONMENT", "development")
+    
+    if railway_env == "production":
+        # Production: Only allow your specific production domains
+        origins.extend([
+            "https://begard-production.up.railway.app",  # Your frontend
+            "https://begard-api-production.up.railway.app"  # Same-origin API requests
+        ])
+    else:
+        # Development/staging: Allow your dev domains
+        origins.extend([
+            "https://begard-dev.up.railway.app",  # Your dev frontend
+            "https://begard-api-dev.up.railway.app"  # Same-origin API requests
+        ])
+    
+    # Optionally add frontend URL from env if specified (for flexibility)
+    frontend_url = os.getenv("FRONTEND_URL")
+    if frontend_url:
+        frontend_url = frontend_url.lstrip("@")
+        if not frontend_url.startswith("http"):
+            frontend_url = f"https://{frontend_url}"
+        if frontend_url not in origins:
+            origins.append(frontend_url)
+    
+    return origins
+
+origins = get_allowed_origins()
+print(f"[CORS] Environment: {os.getenv('RAILWAY_ENVIRONMENT', 'development')}")
+print(f"[CORS] Allowed origins: {origins}")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],  # More specific than "*"
     allow_headers=["*"],
 )
 
