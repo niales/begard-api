@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi.responses import StreamingResponse
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import and_
@@ -8,6 +10,13 @@ from auth import current_superuser
 from typing import List, Optional
 from pydantic import BaseModel
 from datetime import datetime
+import logging
+import base64
+from urllib.parse import quote
+from PIL import Image
+import io
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -41,14 +50,135 @@ class InstagramStatusResponse(BaseModel):
 
 @router.get("/feed")
 async def get_feed(db: AsyncSession = Depends(get_db)):
-    """Get Instagram feed"""
+    """Get Instagram feed with proxied image URLs to avoid CORS issues"""
     try:
         feed = await get_instagram_feed(db=db)
+        
+        # Replace media_url with proxied URLs (only if not already proxied)
+        for media_item in feed.data:
+            if media_item.media_url and media_item.media_url.startswith("https://"):
+                # Only encode original Instagram URLs, not already proxied ones
+                encoded_url = base64.urlsafe_b64encode(media_item.media_url.encode()).decode()
+                media_item.media_url = f"/instagram/proxy/image/{encoded_url}"
+            
+            # Also proxy thumbnail_url if it exists (only if not already proxied)
+            if media_item.thumbnail_url and media_item.thumbnail_url.startswith("https://"):
+                encoded_thumbnail_url = base64.urlsafe_b64encode(media_item.thumbnail_url.encode()).decode()
+                media_item.thumbnail_url = f"/instagram/proxy/image/{encoded_thumbnail_url}"
+        
         return feed
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch Instagram feed: {str(e)}"
+        )
+
+@router.get("/proxy/image/{encoded_url}")
+async def proxy_instagram_image(
+    encoded_url: str,
+    size: str = Query("medium", description="Image size: small (150x150), medium (320x320), large (640x640), original")
+):
+    """Proxy Instagram images with server-side resizing to avoid CORS issues"""
+    try:
+        # Decode the original Instagram URL
+        try:
+            original_url = base64.urlsafe_b64decode(encoded_url.encode()).decode()
+        except Exception as e:
+            logger.error(f"Failed to decode image URL: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid image URL encoding"
+            )
+        
+        # Validate that this is an Instagram URL to prevent abuse
+        if not (original_url.startswith("https://scontent") and "cdninstagram.com" in original_url):
+            logger.warning(f"Attempted to proxy non-Instagram URL: {original_url}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid image source"
+            )
+        
+        # Fetch the image from Instagram
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            try:
+                response = await client.get(original_url)
+                response.raise_for_status()
+                
+                # Determine content type
+                content_type = response.headers.get("content-type", "image/jpeg")
+                
+                # Resize image if size parameter is specified
+                if size != "original":
+                    try:
+                        # Size mappings
+                        size_dimensions = {
+                            'small': (150, 150),
+                            'medium': (320, 320),
+                            'large': (640, 640)
+                        }
+                        
+                        if size in size_dimensions:
+                            target_size = size_dimensions[size]
+                            
+                            # Open image with Pillow
+                            image = Image.open(io.BytesIO(response.content))
+                            
+                            # Resize maintaining aspect ratio and crop to fit
+                            image.thumbnail(target_size, Image.Resampling.LANCZOS)
+                            
+                            # Create a new image with the exact target size and paste the resized image
+                            final_image = Image.new('RGB', target_size, (255, 255, 255))
+                            
+                            # Calculate position to center the image
+                            x = (target_size[0] - image.width) // 2
+                            y = (target_size[1] - image.height) // 2
+                            
+                            final_image.paste(image, (x, y))
+                            
+                            # Convert back to bytes
+                            img_buffer = io.BytesIO()
+                            final_image.save(img_buffer, format='JPEG', quality=85)
+                            resized_content = img_buffer.getvalue()
+                            
+                            logger.info(f"Resized Instagram image to {target_size}")
+                            
+                        else:
+                            resized_content = response.content
+                    except Exception as resize_error:
+                        logger.error(f"Failed to resize image: {resize_error}")
+                        resized_content = response.content
+                else:
+                    resized_content = response.content
+                
+                # Create streaming response with proper headers
+                return StreamingResponse(
+                    iter([resized_content]),
+                    media_type="image/jpeg",
+                    headers={
+                        "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
+                    }
+                )
+                
+            except httpx.HTTPStatusError as e:
+                logger.error(f"Failed to fetch Instagram image: {e}")
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Image not found or expired"
+                )
+            except httpx.TimeoutException:
+                logger.error(f"Timeout fetching Instagram image: {original_url}")
+                raise HTTPException(
+                    status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                    detail="Image request timed out"
+                )
+                
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error proxying Instagram image: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to proxy image"
         )
 
 @router.post("/admin/token")

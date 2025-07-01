@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException, Security, Header
+from fastapi import FastAPI, Depends, HTTPException, Security, Header, Request
 from typing import List, Optional, Dict
 from fastapi.responses import JSONResponse
 from datetime import datetime, timedelta, timezone
@@ -48,8 +48,7 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Configure CORS
-origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:8080").split(",")
-origins = [origin.strip() for origin in origins]  # Clean up any extra whitespace
+origins = os.getenv("FRONTEND_URL", "http://localhost:3000,http://localhost:8080").split(",")
 
 app.add_middleware(
     CORSMiddleware,
@@ -145,7 +144,7 @@ def verify_api_key(api_key: str = Header(None, alias=API_KEY_HEADER)):
 @app.get("/products", response_model=ProductsResponse)
 @limiter.limit("30/minute")
 async def get_products(
-    request,
+    request: Request,
     source: ProductSource = ProductSource.PRINTFUL,
     status: Optional[ProductStatus] = None,
     featured: Optional[bool] = None,
@@ -165,7 +164,7 @@ async def get_products(
             products = printful_client.convert_printful_products_to_models(printful_data)
             
             # Apply database enrichments
-            products = await enrich_products_from_db_async(products, db, featured, approved, audience, category)
+            products = await enrich_products_from_db_async(products, db)
             
             # Apply pagination
             paginated_products = products[offset:offset + limit]
@@ -184,7 +183,7 @@ async def get_products(
 @app.get("/products/{product_id}", response_model=ProductDetailResponse)
 @limiter.limit("60/minute")
 async def get_product_detail(
-    request,
+    request: Request,
     product_id: str,
     source: ProductSource = ProductSource.PRINTFUL,
     db: AsyncSession = Depends(get_db)
@@ -197,7 +196,27 @@ async def get_product_detail(
             product_detail = printful_client.convert_printful_product_detail_to_model(product_data)
             
             # Apply database enrichments
-            product_detail = await enrich_variants_from_db_async(product_detail, db)
+            if product_detail.sync_variants:
+                # Convert SyncVariants to Variants for enrichment
+                variants = []
+                for sync_variant in product_detail.sync_variants:
+                    variant = Variant(
+                        id=sync_variant.id or 0,
+                        product_id=sync_variant.sync_product_id or 0,
+                        name=sync_variant.name or "",
+                        color=sync_variant.color,
+                        size=sync_variant.size,
+                        options=sync_variant.options
+                    )
+                    variants.append(variant)
+                
+                # Enrich the variants
+                enriched_variants = await enrich_variants_from_db_async(variants, product_id, db)
+                
+                # Update the sync_variants with enrichment data
+                for i, sync_variant in enumerate(product_detail.sync_variants):
+                    if i < len(enriched_variants):
+                        sync_variant.begard_approved = enriched_variants[i].begard_approved
             
             return product_detail
         except ValueError as e:
@@ -210,7 +229,7 @@ async def get_product_detail(
 # Health check endpoint
 @app.get("/health")
 @limiter.limit("100/minute")
-async def health_check(request):
+async def health_check(request: Request):
     return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
 
 # If you want to add Google OAuth (requires Google OAuth credentials)
