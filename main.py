@@ -49,11 +49,14 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Configure CORS
 # Get allowed origins from environment variables
-cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:8080")
+cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:8080,https://begard-dev.up.railway.app,https://begard-api-dev.up.railway.app,https://begard-production.up.railway.app,https://begard-api-production.up.railway.app")
 origins = [origin.strip() for origin in cors_origins.split(",")]
 
 print(f"[CORS] Environment variable CORS_ORIGINS: {repr(os.getenv('CORS_ORIGINS'))}")
 print(f"[CORS] Parsed origins: {origins}")
+print(f"[CORS] Origins length: {len(origins)}")
+for i, origin in enumerate(origins):
+    print(f"[CORS] Origin {i}: {repr(origin)}")
 
 app.add_middleware(
     CORSMiddleware,
