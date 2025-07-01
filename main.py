@@ -62,11 +62,7 @@ if frontend_url:
     if frontend_url not in origins:
         origins.append(frontend_url)
 
-print(f"[CORS] Environment variable CORS_ORIGINS: {repr(os.getenv('CORS_ORIGINS'))}")
-print(f"[CORS] Parsed origins: {origins}")
-print(f"[CORS] Origins length: {len(origins)}")
-for i, origin in enumerate(origins):
-    print(f"[CORS] Origin {i}: {repr(origin)}")
+print(f"[CORS] Configured origins: {origins}")
 
 app.add_middleware(
     CORSMiddleware,
@@ -76,23 +72,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Add debugging middleware to see what origins are being sent
-@app.middleware("http")
-async def debug_cors(request: Request, call_next):
-    origin = request.headers.get("origin")
-    host = request.headers.get("host")
-    
-    print(f"[CORS DEBUG] Request origin: {repr(origin)}")
-    print(f"[CORS DEBUG] Request host: {repr(host)}")
-    print(f"[CORS DEBUG] Request URL: {request.url}")
-    
-    response = await call_next(request)
-    
-    # Check what CORS headers were set
-    cors_headers = {k: v for k, v in response.headers.items() if k.lower().startswith('access-control')}
-    print(f"[CORS DEBUG] Response CORS headers: {cors_headers}")
-    
-    return response
+
 
 # Include routers
 app.include_router(admin_router)
