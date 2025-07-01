@@ -49,8 +49,18 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Configure CORS
 # Get allowed origins from environment variables
-cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:8080,https://begard-dev.up.railway.app,https://begard-api-dev.up.railway.app,https://begard-production.up.railway.app,https://begard-api-production.up.railway.app")
-origins = [origin.strip() for origin in cors_origins.split(",")]
+cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:8080")
+# Clean up origins: split by comma, strip whitespace and semicolons
+origins = [origin.strip().rstrip(';') for origin in cors_origins.split(",")]
+
+# Add frontend URL if provided
+frontend_url = os.getenv("FRONTEND_URL")
+if frontend_url:
+    frontend_url = frontend_url.lstrip("@")
+    if not frontend_url.startswith("http"):
+        frontend_url = f"https://{frontend_url}"
+    if frontend_url not in origins:
+        origins.append(frontend_url)
 
 print(f"[CORS] Environment variable CORS_ORIGINS: {repr(os.getenv('CORS_ORIGINS'))}")
 print(f"[CORS] Parsed origins: {origins}")
