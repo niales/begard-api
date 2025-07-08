@@ -192,6 +192,7 @@ class EnrichedProduct(Base):
     description = Column(Text, nullable=True)  # Rich text description with formatting
     featured = Column(Boolean, nullable=False, default=False)  # Flag for featured products
     begard_approved = Column(Boolean, nullable=False, default=False)  # Flag for begard approved products
+    for_sale = Column(Boolean, nullable=False, default=False)  # Flag for if product is actively for sale
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 class EnrichedVariant(Base):

@@ -36,6 +36,14 @@ from routers.auth import router as custom_auth_router
 from routers.limited_auth import router as limited_auth_router
 from routers.users import router as users_router
 
+# Cache for product data
+_products_list_cache = {
+    'data': None,
+    'timestamp': None
+}
+
+_product_detail_cache = {}  # product_id -> (data, timestamp)
+
 # Create a user registration response model that doesn't include addresses
 class UserRegisterRead(UserRead):
     addresses: Optional[List] = None  # Override the addresses field
@@ -165,6 +173,7 @@ async def get_products(
     status: Optional[ProductStatus] = None,
     featured: Optional[bool] = None,
     approved: Optional[bool] = None,
+    for_sale: Optional[bool] = None,
     audience: Optional[str] = None,
     category: Optional[str] = None,
     limit: int = 50,
@@ -182,12 +191,27 @@ async def get_products(
             # Apply database enrichments
             products = await enrich_products_from_db_async(products, db)
             
+            # Filter products based on parameters
+            filtered_products = []
+            for product in products:
+                if featured is not None and product.featured != featured:
+                    continue
+                if approved is not None and product.begard_approved != approved:
+                    continue
+                if for_sale is not None and getattr(product, 'for_sale', False) != for_sale:
+                    continue
+                if audience and product.audience != audience:
+                    continue
+                if category and product.category != category:
+                    continue
+                filtered_products.append(product)
+            
             # Apply pagination
-            paginated_products = products[offset:offset + limit]
+            paginated_products = filtered_products[offset:offset + limit]
             
             return ProductsResponse(
                 products=paginated_products,
-                total=len(products),
+                total=len(filtered_products),
                 limit=limit,
                 offset=offset
             )

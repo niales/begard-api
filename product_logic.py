@@ -55,6 +55,7 @@ async def enrich_products_from_db_async(products: List[Product], db: AsyncSessio
             product.featured = ep.featured
             product.begard_approved = ep.begard_approved
             product.custom_description = ep.description
+            product.for_sale = ep.for_sale
     
     return products
 

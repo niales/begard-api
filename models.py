@@ -15,9 +15,13 @@ class Product(BaseModel):
     featured: Optional[bool] = None
     begard_approved: Optional[bool] = None
     custom_description: Optional[str] = None
+    for_sale: Optional[bool] = None
 
 class ProductsResponse(BaseModel):
     products: List[Product]
+    total: int
+    limit: int
+    offset: int
 
 class SyncProduct(BaseModel):
     id: Optional[int]
@@ -93,6 +97,7 @@ class ProductDetailResponse(BaseModel):
     featured: Optional[bool] = None
     begard_approved: Optional[bool] = None
     custom_description: Optional[str] = None
+    for_sale: Optional[bool] = None
 
 class ThemeResponse(BaseModel):
     id: int

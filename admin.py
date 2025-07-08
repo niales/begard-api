@@ -39,6 +39,7 @@ class ProductEnrichment(BaseModel):
     featured: Optional[bool] = None
     begard_approved: Optional[bool] = None
     description: Optional[str] = None
+    for_sale: Optional[bool] = None
 
 @router.put("/admin/enrich-product", response_model=dict)
 async def enrich_product(
@@ -69,6 +70,8 @@ async def enrich_product(
             existing.begard_approved = enrichment.begard_approved
         if enrichment.description is not None:
             existing.description = enrichment.description
+        if enrichment.for_sale is not None:
+            existing.for_sale = enrichment.for_sale
         await db.commit()
         
         # Clear cache to ensure updated data is returned on next request
@@ -90,7 +93,8 @@ async def enrich_product(
         category=enrichment.category,
         description=enrichment.description,
         featured=enrichment.featured if enrichment.featured is not None else False,
-        begard_approved=enrichment.begard_approved if enrichment.begard_approved is not None else False
+        begard_approved=enrichment.begard_approved if enrichment.begard_approved is not None else False,
+        for_sale=enrichment.for_sale if enrichment.for_sale is not None else False
     )
     db.add(new_enrichment)
     await db.commit()
@@ -279,5 +283,6 @@ async def get_product_enrichment(
         category=enriched_product.category,
         description=enriched_product.description,
         featured=enriched_product.featured,
-        begard_approved=enriched_product.begard_approved
+        begard_approved=enriched_product.begard_approved,
+        for_sale=enriched_product.for_sale
     ) 
