@@ -216,19 +216,28 @@ async def fetch_printful_product_detail_async(product_id: int, store: PrintfulSt
             raise
 
 def convert_printful_products_to_models(printful_data: List[Dict]) -> List[Product]:
-    """Convert Printful product data to Product models"""
+    """Convert Printful product data to Product models, skipping invalid products"""
     products = []
     for item in printful_data:
-        product = Product(
-            id=item.get("id", 0),
-            external_id=item.get("external_id", 0),
-            variants=item.get("variants", []),
-            thumbnail_url=item.get("thumbnail_url", ""),
-            is_ignored=item.get("is_ignored", False),
-            name=item.get("name", "Unknown Product"),
-            price=0.0  # Printful's product list does not include price, would need another call for variant info
-        )
-        products.append(product)
+        # Skip products missing required fields
+        if not item.get("thumbnail_url"):
+            continue
+            
+        try:
+            product = Product(
+                id=item.get("id", 0),
+                external_id=item.get("external_id", 0),
+                variants=item.get("variants", []),
+                thumbnail_url=item.get("thumbnail_url", ""),
+                is_ignored=item.get("is_ignored", False),
+                name=item.get("name", "Unknown Product"),
+                price=0.0  # Printful's product list does not include price, would need another call for variant info
+            )
+            products.append(product)
+        except Exception as e:
+            # Log error but continue with other products
+            print(f"Error converting product {item.get('id')}: {str(e)}")
+            continue
     
     return products
 
