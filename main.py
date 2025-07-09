@@ -13,6 +13,29 @@ import os
 import secrets
 from enum import Enum
 import asyncio
+import logging
+import sys
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.StreamHandler(sys.stdout)
+    ]
+)
+
+# Create logger for this file
+logger = logging.getLogger(__name__)
+
+# Log startup configuration
+logger.info("Starting application with environment:")
+for key, value in os.environ.items():
+    if any(secret in key.lower() for secret in ['password', 'secret', 'key', 'token']):
+        logger.info(f"{key}: [REDACTED]")
+    else:
+        logger.info(f"{key}: {value}")
+
 from admin import router as admin_router
 from routers.orders import router as orders_router
 from routers.addresses import router as addresses_router

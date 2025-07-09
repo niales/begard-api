@@ -45,28 +45,34 @@ logger.info(f"MAIL_STARTTLS: {os.getenv('MAIL_STARTTLS', '[using default]')}")
 logger.info(f"MAIL_SSL_TLS: {os.getenv('MAIL_SSL_TLS', '[using default]')}")
 
 # Email Configuration with Fallbacks (using Mailtrap sandbox defaults)
-conf = ConnectionConfig(
-    MAIL_USERNAME=os.getenv("MAIL_USERNAME", "200cbdd1a94c24"), # CHANGE THIS
-    MAIL_PASSWORD=os.getenv("MAIL_PASSWORD", "f9464e47d39230"), # CHANGE THIS
-    MAIL_FROM=os.getenv("MAIL_FROM", "begardtest@demomailtrap.co"),
-    MAIL_PORT=int(os.getenv("MAIL_PORT", "2525")),
-    MAIL_SERVER=os.getenv("MAIL_SERVER", "sandbox.smtp.mailtrap.io"),
-    MAIL_FROM_NAME=os.getenv("MAIL_FROM_NAME", "Begard API"),
-    MAIL_STARTTLS=(os.getenv("MAIL_STARTTLS", "True").lower() == 'true'),
-    MAIL_SSL_TLS=(os.getenv("MAIL_SSL_TLS", "False").lower() == 'true'),
-    USE_CREDENTIALS=True,
-    VALIDATE_CERTS=False, # Set to True in production with valid certs
-    TEMPLATE_FOLDER="templates/email", # Using templates directory
-)
+mail_config = {
+    "MAIL_USERNAME": os.getenv("MAIL_USERNAME", "200cbdd1a94c24"),
+    "MAIL_PASSWORD": os.getenv("MAIL_PASSWORD", "f9464e47d39230"),
+    "MAIL_FROM": os.getenv("MAIL_FROM", "begardtest@demomailtrap.co"),
+    "MAIL_PORT": int(os.getenv("MAIL_PORT", "2525")),
+    "MAIL_SERVER": os.getenv("MAIL_SERVER", "sandbox.smtp.mailtrap.io"),
+    "MAIL_FROM_NAME": os.getenv("MAIL_FROM_NAME", "Begard API"),
+    "MAIL_STARTTLS": os.getenv("MAIL_STARTTLS", "True").lower() == 'true',
+    "MAIL_SSL_TLS": os.getenv("MAIL_SSL_TLS", "False").lower() == 'true',
+    "USE_CREDENTIALS": True,
+    "VALIDATE_CERTS": False,
+    "TEMPLATE_FOLDER": "templates/email"
+}
 
-# Log the actual configuration being used
-logger.info("Email configuration loaded:")
-logger.info(f"MAIL_FROM: {conf.MAIL_FROM}")
-logger.info(f"MAIL_FROM_NAME: {conf.MAIL_FROM_NAME}")
-logger.info(f"MAIL_SERVER: {conf.MAIL_SERVER}")
-logger.info(f"MAIL_PORT: {conf.MAIL_PORT}")
-logger.info(f"MAIL_STARTTLS: {conf.MAIL_STARTTLS}")
-logger.info(f"MAIL_SSL_TLS: {conf.MAIL_SSL_TLS}")
+logger.info("Email Configuration Details:")
+for key, value in mail_config.items():
+    if 'PASSWORD' in key:
+        logger.info(f"{key}: [REDACTED]")
+    else:
+        logger.info(f"{key}: {value}")
+
+try:
+    conf = ConnectionConfig(**mail_config)
+    logger.info("Successfully created ConnectionConfig")
+    logger.info(f"Final MAIL_FROM value: {conf.MAIL_FROM}")
+except Exception as e:
+    logger.error(f"Failed to create ConnectionConfig: {str(e)}")
+    raise
 
 # Cookie Transport
 cookie_transport = CookieTransport(
@@ -116,27 +122,31 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         self, user: User, token: str, request: Optional[Request] = None
     ):
         logger.info(f"User {user.id} has forgotten their password. Sending reset email.")
-        reset_url = f"{FRONTEND_URL}/reset-password?token={token}" # Adjust frontend route as needed
+        reset_url = f"{FRONTEND_URL}/reset-password?token={token}"
         
-        message = MessageSchema(
-            subject="Reset your password",
-            recipients=[user.email],
-            template_body={
-                "reset_url": reset_url,
-                "email": user.email,
-                "year": datetime.now().year
-            },
-            subtype=MessageType.html
-        )
-        
-        # Log message details before sending
-        logger.info("Preparing to send password reset email:")
-        logger.info(f"To: {user.email}")
-        logger.info(f"Reset URL: {reset_url}")
-        logger.info(f"Using template: password_reset.html")
-        
-        fm = FastMail(conf)
         try:
+            message_data = {
+                "subject": "Reset your password",
+                "recipients": [user.email],
+                "template_body": {
+                    "reset_url": reset_url,
+                    "email": user.email,
+                    "year": datetime.now().year
+                },
+                "subtype": MessageType.html
+            }
+            
+            logger.info("Creating MessageSchema with data:")
+            logger.info(f"Recipients: {message_data['recipients']}")
+            logger.info(f"Subject: {message_data['subject']}")
+            logger.info(f"Template body keys: {list(message_data['template_body'].keys())}")
+            
+            message = MessageSchema(**message_data)
+            logger.info("Successfully created MessageSchema")
+            
+            fm = FastMail(conf)
+            logger.info(f"Created FastMail instance with config: MAIL_FROM={conf.MAIL_FROM}, SERVER={conf.MAIL_SERVER}")
+            
             logger.info("Attempting to send password reset email...")
             await fm.send_message(message, template_name="password_reset.html")
             logger.info(f"Password reset email sent successfully to {user.email}")
@@ -144,10 +154,9 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
             logger.error(f"Failed to send password reset email to {user.email}")
             logger.error(f"Error details: {str(e)}")
             logger.error(f"Error type: {type(e).__name__}")
-            # Log the full exception traceback
             import traceback
             logger.error(f"Full traceback:\n{''.join(traceback.format_exc())}")
-            # Optionally re-raise or handle the error appropriately
+            # Don't re-raise as we want to return a generic message to the user
 
     async def on_after_request_verify(
         self, user: User, token: str, request: Optional[Request] = None
