@@ -13,6 +13,21 @@ import os
 import secrets
 from enum import Enum
 import asyncio
+import logging
+import sys
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.StreamHandler(sys.stdout)
+    ]
+)
+
+# Create logger for this file
+logger = logging.getLogger(__name__)
+
 from admin import router as admin_router
 from routers.orders import router as orders_router
 from routers.addresses import router as addresses_router

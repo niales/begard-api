@@ -2,6 +2,7 @@ import uuid
 from typing import Optional, Dict, List, Type, TypeVar
 import os
 from datetime import datetime
+import logging
 
 from fastapi import Depends, Request, HTTPException, status
 from fastapi_users import BaseUserManager, FastAPIUsers
@@ -23,6 +24,9 @@ from fastapi_mail import ConnectionConfig, FastMail, MessageSchema, MessageType
 
 from db import User, get_user_db, get_access_token_db, AccessToken
 
+# Set up logging
+logger = logging.getLogger(__name__)
+
 # JWT Settings
 SECRET = os.getenv("JWT_SECRET", "SECRET-CHANGE-THIS-IN-PRODUCTION")
 COOKIE_NAME = "begard_auth"
@@ -32,8 +36,8 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000") # Default fron
 
 # Email Configuration with Fallbacks (using Mailtrap sandbox defaults)
 conf = ConnectionConfig(
-    MAIL_USERNAME=os.getenv("MAIL_USERNAME", "200cbdd1a94c24"), # CHANGE THIS
-    MAIL_PASSWORD=os.getenv("MAIL_PASSWORD", "f9464e47d39230"), # CHANGE THIS
+    MAIL_USERNAME=os.getenv("MAIL_USERNAME", "200cbdd1a94c24"),
+    MAIL_PASSWORD=os.getenv("MAIL_PASSWORD", "f9464e47d39230"),
     MAIL_FROM=os.getenv("MAIL_FROM", "begardtest@demomailtrap.co"),
     MAIL_PORT=int(os.getenv("MAIL_PORT", "2525")),
     MAIL_SERVER=os.getenv("MAIL_SERVER", "sandbox.smtp.mailtrap.io"),
@@ -41,8 +45,8 @@ conf = ConnectionConfig(
     MAIL_STARTTLS=(os.getenv("MAIL_STARTTLS", "True").lower() == 'true'),
     MAIL_SSL_TLS=(os.getenv("MAIL_SSL_TLS", "False").lower() == 'true'),
     USE_CREDENTIALS=True,
-    VALIDATE_CERTS=False, # Set to True in production with valid certs
-    TEMPLATE_FOLDER="templates/email", # Using templates directory
+    VALIDATE_CERTS=False,
+    TEMPLATE_FOLDER="templates/email"
 )
 
 # Cookie Transport
@@ -85,15 +89,14 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
     verification_token_secret = SECRET
 
     async def on_after_register(self, user: User, request: Optional[Request] = None):
-        print(f"User {user.id} has registered. Requesting verification.")
-        # Request email verification after registration
+        logger.info(f"User {user.id} has registered. Requesting verification.")
         await self.request_verify(user, request)
 
     async def on_after_forgot_password(
         self, user: User, token: str, request: Optional[Request] = None
     ):
-        print(f"User {user.id} has forgotten their password. Sending reset email.")
-        reset_url = f"{FRONTEND_URL}/reset-password?token={token}" # Adjust frontend route as needed
+        logger.info(f"User {user.id} has forgotten their password. Sending reset email.")
+        reset_url = f"{FRONTEND_URL}/reset-password?token={token}"
         
         message = MessageSchema(
             subject="Reset your password",
@@ -109,16 +112,15 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         fm = FastMail(conf)
         try:
             await fm.send_message(message, template_name="password_reset.html")
-            print(f"Password reset email sent to {user.email}")
+            logger.info(f"Password reset email sent to {user.email}")
         except Exception as e:
-            print(f"Failed to send password reset email to {user.email}: {e}")
-            # Optionally re-raise or handle the error appropriately
+            logger.error(f"Failed to send password reset email to {user.email}: {str(e)}")
 
     async def on_after_request_verify(
         self, user: User, token: str, request: Optional[Request] = None
     ):
-        print(f"Verification requested for user {user.id}. Sending verification email.")
-        verify_url = f"{FRONTEND_URL}/verify-email?token={token}" # Adjust frontend route as needed
+        logger.info(f"Verification requested for user {user.id}. Sending verification email.")
+        verify_url = f"{FRONTEND_URL}/verify-email?token={token}"
         
         message = MessageSchema(
             subject="Verify your email address",
@@ -134,10 +136,9 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         fm = FastMail(conf)
         try:
             await fm.send_message(message, template_name="email_verification.html")
-            print(f"Verification email sent to {user.email}")
+            logger.info(f"Verification email sent to {user.email}")
         except Exception as e:
-            print(f"Failed to send verification email to {user.email}: {e}")
-            # Optionally re-raise or handle the error appropriately
+            logger.error(f"Failed to send verification email to {user.email}: {str(e)}")
     
     async def create(self, user_create, safe=False, request=None):
         """
