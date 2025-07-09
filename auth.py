@@ -34,45 +34,20 @@ COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN", "localhost")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000") # Default frontend URL for links
 
-# Log email configuration environment variables
-logger.info("Loading email configuration:")
-logger.info(f"MAIL_USERNAME: {os.getenv('MAIL_USERNAME', '[using default]')}")
-logger.info(f"MAIL_FROM: {os.getenv('MAIL_FROM', '[using default]')}")
-logger.info(f"MAIL_FROM_NAME: {os.getenv('MAIL_FROM_NAME', '[using default]')}")
-logger.info(f"MAIL_PORT: {os.getenv('MAIL_PORT', '[using default]')}")
-logger.info(f"MAIL_SERVER: {os.getenv('MAIL_SERVER', '[using default]')}")
-logger.info(f"MAIL_STARTTLS: {os.getenv('MAIL_STARTTLS', '[using default]')}")
-logger.info(f"MAIL_SSL_TLS: {os.getenv('MAIL_SSL_TLS', '[using default]')}")
-
 # Email Configuration with Fallbacks (using Mailtrap sandbox defaults)
-mail_config = {
-    "MAIL_USERNAME": os.getenv("MAIL_USERNAME", "200cbdd1a94c24"),
-    "MAIL_PASSWORD": os.getenv("MAIL_PASSWORD", "f9464e47d39230"),
-    "MAIL_FROM": os.getenv("MAIL_FROM", "begardtest@demomailtrap.co"),
-    "MAIL_PORT": int(os.getenv("MAIL_PORT", "2525")),
-    "MAIL_SERVER": os.getenv("MAIL_SERVER", "sandbox.smtp.mailtrap.io"),
-    "MAIL_FROM_NAME": os.getenv("MAIL_FROM_NAME", "Begard API"),
-    "MAIL_STARTTLS": os.getenv("MAIL_STARTTLS", "True").lower() == 'true',
-    "MAIL_SSL_TLS": os.getenv("MAIL_SSL_TLS", "False").lower() == 'true',
-    "USE_CREDENTIALS": True,
-    "VALIDATE_CERTS": False,
-    "TEMPLATE_FOLDER": "templates/email"
-}
-
-logger.info("Email Configuration Details:")
-for key, value in mail_config.items():
-    if 'PASSWORD' in key:
-        logger.info(f"{key}: [REDACTED]")
-    else:
-        logger.info(f"{key}: {value}")
-
-try:
-    conf = ConnectionConfig(**mail_config)
-    logger.info("Successfully created ConnectionConfig")
-    logger.info(f"Final MAIL_FROM value: {conf.MAIL_FROM}")
-except Exception as e:
-    logger.error(f"Failed to create ConnectionConfig: {str(e)}")
-    raise
+conf = ConnectionConfig(
+    MAIL_USERNAME=os.getenv("MAIL_USERNAME", "200cbdd1a94c24"),
+    MAIL_PASSWORD=os.getenv("MAIL_PASSWORD", "f9464e47d39230"),
+    MAIL_FROM=os.getenv("MAIL_FROM", "begardtest@demomailtrap.co"),
+    MAIL_PORT=int(os.getenv("MAIL_PORT", "2525")),
+    MAIL_SERVER=os.getenv("MAIL_SERVER", "sandbox.smtp.mailtrap.io"),
+    MAIL_FROM_NAME=os.getenv("MAIL_FROM_NAME", "Begard API"),
+    MAIL_STARTTLS=(os.getenv("MAIL_STARTTLS", "True").lower() == 'true'),
+    MAIL_SSL_TLS=(os.getenv("MAIL_SSL_TLS", "False").lower() == 'true'),
+    USE_CREDENTIALS=True,
+    VALIDATE_CERTS=False,
+    TEMPLATE_FOLDER="templates/email"
+)
 
 # Cookie Transport
 cookie_transport = CookieTransport(
@@ -115,7 +90,6 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
 
     async def on_after_register(self, user: User, request: Optional[Request] = None):
         logger.info(f"User {user.id} has registered. Requesting verification.")
-        # Request email verification after registration
         await self.request_verify(user, request)
 
     async def on_after_forgot_password(
@@ -124,45 +98,29 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         logger.info(f"User {user.id} has forgotten their password. Sending reset email.")
         reset_url = f"{FRONTEND_URL}/reset-password?token={token}"
         
+        message = MessageSchema(
+            subject="Reset your password",
+            recipients=[user.email],
+            template_body={
+                "reset_url": reset_url,
+                "email": user.email,
+                "year": datetime.now().year
+            },
+            subtype=MessageType.html
+        )
+        
+        fm = FastMail(conf)
         try:
-            message_data = {
-                "subject": "Reset your password",
-                "recipients": [user.email],
-                "template_body": {
-                    "reset_url": reset_url,
-                    "email": user.email,
-                    "year": datetime.now().year
-                },
-                "subtype": MessageType.html
-            }
-            
-            logger.info("Creating MessageSchema with data:")
-            logger.info(f"Recipients: {message_data['recipients']}")
-            logger.info(f"Subject: {message_data['subject']}")
-            logger.info(f"Template body keys: {list(message_data['template_body'].keys())}")
-            
-            message = MessageSchema(**message_data)
-            logger.info("Successfully created MessageSchema")
-            
-            fm = FastMail(conf)
-            logger.info(f"Created FastMail instance with config: MAIL_FROM={conf.MAIL_FROM}, SERVER={conf.MAIL_SERVER}")
-            
-            logger.info("Attempting to send password reset email...")
             await fm.send_message(message, template_name="password_reset.html")
-            logger.info(f"Password reset email sent successfully to {user.email}")
+            logger.info(f"Password reset email sent to {user.email}")
         except Exception as e:
-            logger.error(f"Failed to send password reset email to {user.email}")
-            logger.error(f"Error details: {str(e)}")
-            logger.error(f"Error type: {type(e).__name__}")
-            import traceback
-            logger.error(f"Full traceback:\n{''.join(traceback.format_exc())}")
-            # Don't re-raise as we want to return a generic message to the user
+            logger.error(f"Failed to send password reset email to {user.email}: {str(e)}")
 
     async def on_after_request_verify(
         self, user: User, token: str, request: Optional[Request] = None
     ):
         logger.info(f"Verification requested for user {user.id}. Sending verification email.")
-        verify_url = f"{FRONTEND_URL}/verify-email?token={token}" # Adjust frontend route as needed
+        verify_url = f"{FRONTEND_URL}/verify-email?token={token}"
         
         message = MessageSchema(
             subject="Verify your email address",
@@ -175,25 +133,12 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
             subtype=MessageType.html
         )
         
-        # Log message details before sending
-        logger.info("Preparing to send verification email:")
-        logger.info(f"To: {user.email}")
-        logger.info(f"Verification URL: {verify_url}")
-        logger.info(f"Using template: email_verification.html")
-        
         fm = FastMail(conf)
         try:
-            logger.info("Attempting to send verification email...")
             await fm.send_message(message, template_name="email_verification.html")
-            logger.info(f"Verification email sent successfully to {user.email}")
+            logger.info(f"Verification email sent to {user.email}")
         except Exception as e:
-            logger.error(f"Failed to send verification email to {user.email}")
-            logger.error(f"Error details: {str(e)}")
-            logger.error(f"Error type: {type(e).__name__}")
-            # Log the full exception traceback
-            import traceback
-            logger.error(f"Full traceback:\n{''.join(traceback.format_exc())}")
-            # Optionally re-raise or handle the error appropriately
+            logger.error(f"Failed to send verification email to {user.email}: {str(e)}")
     
     async def create(self, user_create, safe=False, request=None):
         """

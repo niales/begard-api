@@ -28,14 +28,6 @@ logging.basicConfig(
 # Create logger for this file
 logger = logging.getLogger(__name__)
 
-# Log startup configuration
-logger.info("Starting application with environment:")
-for key, value in os.environ.items():
-    if any(secret in key.lower() for secret in ['password', 'secret', 'key', 'token']):
-        logger.info(f"{key}: [REDACTED]")
-    else:
-        logger.info(f"{key}: {value}")
-
 from admin import router as admin_router
 from routers.orders import router as orders_router
 from routers.addresses import router as addresses_router
