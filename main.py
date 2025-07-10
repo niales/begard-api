@@ -58,10 +58,6 @@ _products_list_cache = {
 
 _product_detail_cache = {}  # product_id -> (data, timestamp)
 
-# Create a user registration response model that doesn't include addresses
-class UserRegisterRead(UserRead):
-    addresses: Optional[List] = None  # Override the addresses field
-
 app = FastAPI()
 
 # Rate limiting setup
@@ -132,7 +128,7 @@ app.include_router(
 )
 
 app.include_router(
-    fastapi_users.get_verify_router(UserRead),
+    fastapi_users.get_verify_router(UserRegister),
     prefix="/auth",
     tags=["auth"],
 )
