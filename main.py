@@ -39,7 +39,7 @@ from variant_admin import router as variant_admin_router
 
 # Import FastAPI-Users
 from auth import fastapi_users, jwt_auth_backend, cookie_auth_backend
-from schemas.users import UserCreate, UserRead, UserUpdate, UserRegisterResponse
+from schemas.users import UserCreate, UserRead, UserUpdate, UserRegisterResponse, UserRegister
 from fastapi_users.schemas import model_validate
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -47,7 +47,6 @@ from slowapi.errors import RateLimitExceeded
 from routers.printful_webhook import router as printful_webhook_router
  
 # Local routers and logic
-from routers.auth import router as custom_auth_router
 from routers.limited_auth import router as limited_auth_router
 from routers.users import router as users_router
 
@@ -121,7 +120,7 @@ app.include_router(
 )
 
 app.include_router(
-    fastapi_users.get_register_router(UserRead, UserCreate),
+    fastapi_users.get_register_router(UserRegister, UserCreate),
     prefix="/auth",
     tags=["auth"],
 )
@@ -139,7 +138,7 @@ app.include_router(
 )
 
 # Custom routers
-app.include_router(custom_auth_router)
+# app.include_router(custom_auth_router)  # Commented out - marked as unused and conflicts with FastAPI-Users
 app.include_router(limited_auth_router)
 app.include_router(users_router)
 

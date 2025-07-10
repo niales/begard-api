@@ -65,6 +65,19 @@ class UserRead(schemas.BaseUser[int]):
     
     model_config = {"from_attributes": True}
 
+# Separate schema for registration that doesn't include addresses to avoid lazy loading issues
+class UserRegister(schemas.BaseUser[int]):
+    id: int
+    email: EmailStr
+    full_name: Optional[str] = None
+    is_active: bool = True
+    is_superuser: bool = False
+    is_verified: bool = False
+    registered_at: datetime
+    stripe_customer_id: Optional[str] = None
+    
+    model_config = {"from_attributes": True}
+
 class UserCreate(schemas.BaseUserCreate):
     email: EmailStr
     password: str
