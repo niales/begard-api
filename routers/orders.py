@@ -116,16 +116,30 @@ async def get_shipping_rates(
     print("[Printful Shipping Rates Payload]", payload)
     
     # Fetch shipping rates from Printful
-    shipping_rates = await printful_client.fetch_shipping_rates_async(
-        recipient=recipient,
-        items=[{
-            "variant_id": int(item.variant_id),  # Convert to integer for Printful API
-            "quantity": item.quantity,
-            "external_variant_id": item.external_variant_id if item.external_variant_id else None
-        } for item in shipping_request.items],
-        store=store,
-        db=db
-    )
+    try:
+        shipping_rates = await printful_client.fetch_shipping_rates_async(
+            recipient=recipient,
+            items=[{
+                "variant_id": int(item.variant_id),  # Convert to integer for Printful API
+                "quantity": item.quantity,
+                "external_variant_id": item.external_variant_id if item.external_variant_id else None
+            } for item in shipping_request.items],
+            store=store,
+            db=db
+        )
+    except Exception as e:
+        # Check if error is related to invalid variant IDs
+        error_message = str(e).lower()
+        if "invalid variant id" in error_message or "variant" in error_message:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="One or more products are no longer available from our supplier. Please update your cart."
+            )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to calculate shipping rates: {str(e)}"
+            )
     
     # Transform to shipping options response model
     return [
@@ -299,12 +313,26 @@ async def create_order(
     shipping_method_name = "Standard Shipping"
     
     # Fetch shipping rates to verify the chosen method
-    shipping_rates = await printful_client.fetch_shipping_rates_async(
-        recipient=recipient,
-        items=shipping_items,
-        store=store,
-        db=db
-    )
+    try:
+        shipping_rates = await printful_client.fetch_shipping_rates_async(
+            recipient=recipient,
+            items=shipping_items,
+            store=store,
+            db=db
+        )
+    except Exception as e:
+        # Check if error is related to invalid variant IDs
+        error_message = str(e).lower()
+        if "invalid variant id" in error_message or "variant" in error_message:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="One or more products in your cart are no longer available from our supplier. Please update your cart and try again."
+            )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to calculate shipping rates: {str(e)}"
+            )
     
     # Find the selected shipping method
     selected_shipping = next(
@@ -786,13 +814,38 @@ async def update_order(
         print("[DEBUG] Shipping items for Printful:", shipping_items)
         
         # Fetch shipping rates
-        shipping_rates = await printful_client.fetch_shipping_rates_async(
-            recipient=recipient,
-            items=shipping_items,
-            store=store,
-            db=db,
-            related_order_id=order.id
-        )
+        try:
+            shipping_rates = await printful_client.fetch_shipping_rates_async(
+                recipient=recipient,
+                items=shipping_items,
+                store=store,
+                db=db,
+                related_order_id=order.id
+            )
+        except Exception as e:
+            # Log the error
+            await log_error(
+                db=db,
+                module="orders",
+                function="update_order", 
+                message=f"Error fetching shipping rates for order {order.id}: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=order.id
+            )
+            
+            # Check if error is related to invalid variant IDs
+            error_message = str(e).lower()
+            if "invalid variant id" in error_message or "variant" in error_message:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot update shipping method: One or more products in this order are no longer available from our supplier. Please contact support for assistance."
+                )
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Failed to calculate shipping rates: {str(e)}"
+                )
         
         # Find the selected shipping method
         selected_shipping = next(
@@ -1302,13 +1355,38 @@ async def admin_update_order(
         print("[DEBUG] Shipping items for Printful:", shipping_items)
         
         # Fetch shipping rates
-        shipping_rates = await printful_client.fetch_shipping_rates_async(
-            recipient=recipient,
-            items=shipping_items,
-            store=store,
-            db=db,
-            related_order_id=order.id
-        )
+        try:
+            shipping_rates = await printful_client.fetch_shipping_rates_async(
+                recipient=recipient,
+                items=shipping_items,
+                store=store,
+                db=db,
+                related_order_id=order.id
+            )
+        except Exception as e:
+            # Log the error
+            await log_error(
+                db=db,
+                module="orders",
+                function="admin_update_order", 
+                message=f"Error fetching shipping rates for order {order.id}: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=order.id
+            )
+            
+            # Check if error is related to invalid variant IDs
+            error_message = str(e).lower()
+            if "invalid variant id" in error_message or "variant" in error_message:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot update shipping method: One or more products in this order are no longer available from our supplier. Please contact support for assistance."
+                )
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Failed to calculate shipping rates: {str(e)}"
+                )
         
         # Find the selected shipping method
         selected_shipping = next(

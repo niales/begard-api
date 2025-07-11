@@ -305,16 +305,48 @@ async def handle_checkout_session_completed(checkout_session, db: AsyncSession):
         # Calculate shipping method
         # For simplicity, we'll use the cheapest shipping method
         # In a real implementation, you'd let the user choose a shipping method
-        shipping_rates = await printful_client.fetch_shipping_rates_async(
-            recipient=recipient,
-            items=[{
-                "variant_id": int(item.variant_id), 
-                "quantity": item.quantity, 
-                "external_variant_id": getattr(item, 'external_variant_id', None)} for item in order_items],
-            store=store,
-            db=db,
-            related_order_id=order.id
-        )
+        try:
+            shipping_rates = await printful_client.fetch_shipping_rates_async(
+                recipient=recipient,
+                items=[{
+                    "variant_id": int(item.variant_id), 
+                    "quantity": item.quantity, 
+                    "external_variant_id": getattr(item, 'external_variant_id', None)} for item in order_items],
+                store=store,
+                db=db,
+                related_order_id=order.id
+            )
+        except Exception as e:
+            # If shipping calculation fails, mark order as failed
+            error_message = str(e).lower()
+            if "invalid variant id" in error_message or "variant" in error_message:
+                print(f"Invalid variant IDs in order {order.id} during checkout completion: {str(e)}")
+            else:
+                print(f"Error calculating shipping rates for order {order.id} during checkout completion: {str(e)}")
+            
+            # Update order status to indicate shipping calculation failed
+            previous_status = order.status
+            previous_fulfillment_status = order.fulfillment_status
+            order.fulfillment_status = 'error'
+            order.status = 'failed'
+            await db.commit()
+            
+            # Log the shipping calculation error
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=previous_status,
+                new_status='failed',
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=previous_fulfillment_status,
+                new_fulfillment_status='error',
+                change_reason="shipping_calculation_error",
+                change_source="printful",
+                notes=f"Failed to calculate shipping rates during checkout completion: {str(e)}",
+                change_metadata={"error": str(e)}
+            )
+            return
         
         if not shipping_rates:
             # No shipping methods available
