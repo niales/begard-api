@@ -138,6 +138,332 @@ async def handle_stripe_webhook(
             detail=f"Webhook error: {str(e)}"
         )
 
+async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_intent_id, db: AsyncSession):
+    """
+    Handle order fulfillment after successful payment
+    Can be called from either checkout.session.completed or charge.succeeded
+    """
+    # Check if order is already fulfilled to prevent duplicate processing
+    if order.fulfillment_status in ['pending', 'shipped', 'delivered']:
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=order.status,
+            new_status=order.status,
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=order.fulfillment_status,
+            new_fulfillment_status=order.fulfillment_status,
+            change_reason="fulfillment_duplicate",
+            change_source="stripe",
+            notes=f"Payment completed for already fulfilled order (session/charge_id: {session_or_charge_id})",
+            change_metadata={
+                "session_or_charge_id": session_or_charge_id,
+                "payment_intent_id": payment_intent_id,
+                "duplicate_event": True
+            }
+        )
+        return
+    
+    # Get order items
+    stmt = select(OrderItem).where(OrderItem.order_id == order.id)
+    result = await db.execute(stmt)
+    order_items = result.scalars().all()
+    
+    if not order_items:
+        return
+    
+    # Get Printful store
+    try:
+        store = await printful_client.get_printful_store_async(db)
+        
+        # Parse shipping address for Printful
+        recipient = printful_client.parse_printful_address(order.shipping_address)
+        
+        # Add email to recipient if user has one
+        stmt = select(User).where(User.id == order.user_id)
+        result = await db.execute(stmt)
+        user = result.scalars().first()
+        
+        if user and user.email:
+            recipient["email"] = user.email
+        
+        # Prepare items for Printful
+        printful_items = []
+        for item in order_items:
+            printful_items.append({
+                "variant_id": int(item.variant_id),
+                "quantity": item.quantity,
+                "retail_price": str(item.unit_price / 100),  # Convert cents to dollars
+                "name": item.product_data.get("name", "Product")
+            })
+        
+        # If tax information is missing, calculate it now
+        if order.tax_amount == 0:
+            try:
+                # Prepare items for tax calculation
+                tax_items = []
+                for item in order_items:
+                    tax_items.append({
+                        "variant_id": int(item.variant_id),
+                        "quantity": item.quantity,
+                        "retail_price": str(item.unit_price / 100),  # Convert to dollars
+                        "source": "printful"  # All items from Printful for now
+                    })
+                
+                # Calculate taxes
+                tax_calculator = tax_service.CompositeTaxCalculator()
+                tax_result = await tax_calculator.calculate_order_taxes(
+                    items=tax_items,
+                    recipient=recipient,
+                    db=db,
+                    related_order_id=order.id
+                )
+                
+                # Get tax amount and add to total
+                order.tax_amount = tax_result["tax_amount"]
+                order.tax_details = tax_result
+                order.total_amount += tax_result["tax_amount"]
+                
+                await db.commit()
+            except Exception as e:
+                # Log the error but continue with order processing
+                print(f"Error calculating taxes after payment completion: {str(e)}")
+        
+        # Calculate shipping method
+        try:
+            shipping_rates = await printful_client.fetch_shipping_rates_async(
+                recipient=recipient,
+                items=[{
+                    "variant_id": int(item.variant_id), 
+                    "quantity": item.quantity, 
+                    "external_variant_id": getattr(item, 'external_variant_id', None)} for item in order_items],
+                store=store,
+                db=db,
+                related_order_id=order.id
+            )
+        except Exception as e:
+            # If shipping calculation fails, mark order as failed
+            error_message = str(e).lower()
+            if "invalid variant id" in error_message or "variant" in error_message:
+                print(f"Invalid variant IDs in order {order.id} during fulfillment: {str(e)}")
+            else:
+                print(f"Error calculating shipping rates for order {order.id} during fulfillment: {str(e)}")
+            
+            # Update order status to indicate shipping calculation failed
+            previous_status = order.status
+            previous_fulfillment_status = order.fulfillment_status
+            order.fulfillment_status = 'error'
+            order.status = 'failed'
+            await db.commit()
+            
+            # Log the shipping calculation error
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=previous_status,
+                new_status='failed',
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=previous_fulfillment_status,
+                new_fulfillment_status='error',
+                change_reason="shipping_calculation_error",
+                change_source="printful",
+                notes=f"Failed to calculate shipping rates during fulfillment: {str(e)}",
+                change_metadata={"error": str(e)}
+            )
+            return
+        
+        if not shipping_rates:
+            # No shipping methods available
+            previous_status = order.status
+            previous_fulfillment_status = order.fulfillment_status
+            order.fulfillment_status = 'error'
+            order.status = 'failed'
+            await db.commit()
+            
+            # Log the shipping error status change
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=previous_status,
+                new_status='failed',
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=previous_fulfillment_status,
+                new_fulfillment_status='error',
+                change_reason="no_shipping_methods",
+                change_source="printful",
+                notes="No shipping methods available from Printful during fulfillment"
+            )
+            return
+        
+        # Get the cheapest shipping method
+        shipping_method = min(shipping_rates, key=lambda x: float(x.get('rate', '999999')))
+        
+        # Check the environment
+        environment = os.getenv("ENVIRONMENT", "dev").lower()
+        
+        # If we need to create a new Printful order
+        if not order.printful_order_id:
+            # Create external_id with appropriate prefix for test orders
+            external_id = f"order_{order.id}"
+            if environment != "prod":
+                external_id = f"TEST_{external_id}"
+                
+            # Create packing slip with test notice for non-production orders
+            packing_slip = None
+            if environment != "prod":
+                packing_slip = {
+                    "message": "*** TEST ORDER - DO NOT PROCESS - TEST ORDER ***"
+                }
+            
+            printful_order = await printful_client.create_printful_order_async(
+                recipient=recipient,
+                items=printful_items,
+                shipping_method=shipping_method.get('id'),
+                store=store,
+                external_id=external_id,
+                packing_slip=packing_slip,
+                db=db,
+                related_order_id=order.id
+            )
+            
+            # Save Printful order ID
+            order.printful_order_id = printful_order.get('id')
+            order.fulfillment_status = 'draft'
+            order.shipping_cost = int(float(shipping_method.get('rate', '0')) * 100)  # Convert to cents
+            
+            # Save Printful item IDs
+            printful_items_data = printful_order.get('items', [])
+            for i, item in enumerate(order_items):
+                if i < len(printful_items_data):
+                    item.printful_item_id = printful_items_data[i].get('id')
+            
+            await db.commit()
+        
+        # Check environment and only confirm the order in production
+        if environment == "prod":
+            # Confirm the order in Printful
+            confirmed_order = await printful_client.confirm_printful_order_async(
+                order_id=order.printful_order_id,
+                store=store
+            )
+            # Update fulfillment status
+            previous_status = order.status
+            previous_fulfillment_status = order.fulfillment_status
+            order.fulfillment_status = 'pending'
+            order.status = 'processing'
+            
+            # Prepare tracking metadata
+            tracking_metadata = {
+                "printful_order_id": order.printful_order_id,
+                "session_or_charge_id": session_or_charge_id,
+                "payment_intent_id": payment_intent_id,
+                "environment": "production"
+            }
+            
+            # Update tracking info if available
+            shipment = confirmed_order.get('shipment')
+            if shipment:
+                order.tracking_number = shipment.get('tracking_number')
+                order.shipping_carrier = shipment.get('carrier')
+                tracking_metadata["tracking_number"] = shipment.get('tracking_number')
+                tracking_metadata["carrier"] = shipment.get('carrier')
+                
+                # Parse estimated delivery date if available
+                delivery_date_str = shipment.get('estimated_delivery_date')
+                if delivery_date_str:
+                    try:
+                        order.estimated_delivery_date = datetime.strptime(
+                            delivery_date_str, 
+                            "%Y-%m-%d"
+                        )
+                        tracking_metadata["estimated_delivery_date"] = delivery_date_str
+                    except:
+                        pass
+            
+            await db.commit()
+            
+            # Log the order confirmation and status change
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=previous_status,
+                new_status='processing',
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=previous_fulfillment_status,
+                new_fulfillment_status='pending',
+                change_reason="payment_completed",
+                change_source="stripe",
+                notes="Order confirmed in Printful after payment completion (production)",
+                change_metadata=tracking_metadata
+            )
+        else:
+            # In non-production environments, keep as draft
+            previous_status = order.status
+            previous_fulfillment_status = order.fulfillment_status
+            order.fulfillment_status = 'draft'
+            order.status = 'draft'
+            
+            await db.commit()
+            
+            # Log that we're in dev mode and not confirming
+            print(f"Development environment detected: Order {order.id} with Printful ID {order.printful_order_id} kept as draft after payment completion")
+            
+            # Log the development environment status change
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=previous_status,
+                new_status='draft',
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=previous_fulfillment_status,
+                new_fulfillment_status='draft',
+                change_reason="development_environment",
+                change_source="stripe",
+                notes=f"Order kept as draft in {environment} environment after payment completion",
+                change_metadata={
+                    "printful_order_id": order.printful_order_id,
+                    "session_or_charge_id": session_or_charge_id,
+                    "payment_intent_id": payment_intent_id,
+                    "environment": environment
+                }
+            )
+        
+        await db.commit()
+    except Exception as e:
+        # Log the error but don't fail the webhook
+        print(f"Error submitting order to Printful during fulfillment: {str(e)}")
+        
+        # Update order status to indicate Printful submission failed
+        previous_fulfillment_status = order.fulfillment_status
+        order.fulfillment_status = 'error'
+        await db.commit()
+        
+        # Log the Printful submission error
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=order.status,
+            new_status=order.status,
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=previous_fulfillment_status,
+            new_fulfillment_status='error',
+            change_reason="printful_submission_error",
+            change_source="stripe",
+            notes=f"Error submitting order to Printful during fulfillment: {str(e)}",
+            change_metadata={
+                "error": str(e),
+                "printful_order_id": order.printful_order_id,
+                "session_or_charge_id": session_or_charge_id,
+                "payment_intent_id": payment_intent_id
+            }
+        )
+
 async def handle_checkout_session_completed(checkout_session, db: AsyncSession):
     """
     Handle checkout completion and submit order to Printful for fulfillment
@@ -237,306 +563,8 @@ async def handle_checkout_session_completed(checkout_session, db: AsyncSession):
         # Don't proceed with order fulfillment
         return
     
-    # Get order items
-    stmt = select(OrderItem).where(OrderItem.order_id == order.id)
-    result = await db.execute(stmt)
-    order_items = result.scalars().all()
-    
-    if not order_items:
-        return
-    
-    # Get Printful store
-    try:
-        store = await printful_client.get_printful_store_async(db)
-        
-        # Parse shipping address for Printful
-        recipient = printful_client.parse_printful_address(order.shipping_address)
-        
-        # Add email to recipient if user has one
-        stmt = select(User).where(User.id == order.user_id)
-        result = await db.execute(stmt)
-        user = result.scalars().first()
-        
-        if user and user.email:
-            recipient["email"] = user.email
-        
-        # Prepare items for Printful
-        printful_items = []
-        for item in order_items:
-            printful_items.append({
-                "variant_id": int(item.variant_id),
-                "quantity": item.quantity,
-                "retail_price": str(item.unit_price / 100),  # Convert cents to dollars
-                "name": item.product_data.get("name", "Product")
-            })
-        
-        # If tax information is missing, calculate it now
-        if order.tax_amount == 0:
-            try:
-                # Prepare items for tax calculation
-                tax_items = []
-                for item in order_items:
-                    tax_items.append({
-                        "variant_id": int(item.variant_id),
-                        "quantity": item.quantity,
-                        "retail_price": str(item.unit_price / 100),  # Convert to dollars
-                        "source": "printful"  # All items from Printful for now
-                    })
-                
-                # Calculate taxes
-                tax_calculator = tax_service.CompositeTaxCalculator()
-                tax_result = await tax_calculator.calculate_order_taxes(
-                    items=tax_items,
-                    recipient=recipient,
-                    db=db,
-                    related_order_id=order.id
-                )
-                
-                # Get tax amount and add to total
-                order.tax_amount = tax_result["tax_amount"]
-                order.tax_details = tax_result
-                order.total_amount += tax_result["tax_amount"]
-                
-                await db.commit()
-            except Exception as e:
-                # Log the error but continue with order processing
-                print(f"Error calculating taxes after checkout completion: {str(e)}")
-        
-        # Calculate shipping method
-        # For simplicity, we'll use the cheapest shipping method
-        # In a real implementation, you'd let the user choose a shipping method
-        try:
-            shipping_rates = await printful_client.fetch_shipping_rates_async(
-                recipient=recipient,
-                items=[{
-                    "variant_id": int(item.variant_id), 
-                    "quantity": item.quantity, 
-                    "external_variant_id": getattr(item, 'external_variant_id', None)} for item in order_items],
-                store=store,
-                db=db,
-                related_order_id=order.id
-            )
-        except Exception as e:
-            # If shipping calculation fails, mark order as failed
-            error_message = str(e).lower()
-            if "invalid variant id" in error_message or "variant" in error_message:
-                print(f"Invalid variant IDs in order {order.id} during checkout completion: {str(e)}")
-            else:
-                print(f"Error calculating shipping rates for order {order.id} during checkout completion: {str(e)}")
-            
-            # Update order status to indicate shipping calculation failed
-            previous_status = order.status
-            previous_fulfillment_status = order.fulfillment_status
-            order.fulfillment_status = 'error'
-            order.status = 'failed'
-            await db.commit()
-            
-            # Log the shipping calculation error
-            await log_order_status_change(
-                db=db,
-                order_id=order.id,
-                previous_status=previous_status,
-                new_status='failed',
-                previous_payment_status=order.payment_status,
-                new_payment_status=order.payment_status,
-                previous_fulfillment_status=previous_fulfillment_status,
-                new_fulfillment_status='error',
-                change_reason="shipping_calculation_error",
-                change_source="printful",
-                notes=f"Failed to calculate shipping rates during checkout completion: {str(e)}",
-                change_metadata={"error": str(e)}
-            )
-            return
-        
-        if not shipping_rates:
-            # No shipping methods available
-            previous_status = order.status
-            previous_fulfillment_status = order.fulfillment_status
-            order.fulfillment_status = 'error'
-            order.status = 'failed'
-            await db.commit()
-            
-            # Log the shipping error status change
-            await log_order_status_change(
-                db=db,
-                order_id=order.id,
-                previous_status=previous_status,
-                new_status='failed',
-                previous_payment_status=order.payment_status,
-                new_payment_status=order.payment_status,
-                previous_fulfillment_status=previous_fulfillment_status,
-                new_fulfillment_status='error',
-                change_reason="no_shipping_methods",
-                change_source="printful",
-                notes="No shipping methods available from Printful during checkout completion"
-            )
-            return
-        
-        # Get the cheapest shipping method
-        shipping_method = min(shipping_rates, key=lambda x: float(x.get('rate', '999999')))
-        
-        # Check the environment
-        environment = os.getenv("ENVIRONMENT", "dev").lower()
-        
-        # If we need to create a new Printful order
-        if not order.printful_order_id:
-            # Create external_id with appropriate prefix for test orders
-            external_id = f"order_{order.id}"
-            if environment != "prod":
-                external_id = f"TEST_{external_id}"
-                
-            # Create packing slip with test notice for non-production orders
-            packing_slip = None
-            if environment != "prod":
-                packing_slip = {
-                    "message": "*** TEST ORDER - DO NOT PROCESS - TEST ORDER ***"
-                }
-            
-            printful_order = await printful_client.create_printful_order_async(
-                recipient=recipient,
-                items=printful_items,
-                shipping_method=shipping_method.get('id'),
-                store=store,
-                external_id=external_id,
-                packing_slip=packing_slip,
-                db=db,
-                related_order_id=order.id
-            )
-            
-            # Save Printful order ID
-            order.printful_order_id = printful_order.get('id')
-            order.fulfillment_status = 'draft'
-            order.shipping_cost = int(float(shipping_method.get('rate', '0')) * 100)  # Convert to cents
-            
-            # Save Printful item IDs
-            printful_items_data = printful_order.get('items', [])
-            for i, item in enumerate(order_items):
-                if i < len(printful_items_data):
-                    item.printful_item_id = printful_items_data[i].get('id')
-            
-            await db.commit()
-        
-        # Check environment and only confirm the order in production
-        if environment == "prod":
-            # Confirm the order in Printful
-            confirmed_order = await printful_client.confirm_printful_order_async(
-                order_id=order.printful_order_id,
-                store=store
-            )
-            # Update fulfillment status
-            previous_status = order.status
-            previous_fulfillment_status = order.fulfillment_status
-            order.fulfillment_status = 'pending'
-            order.status = 'processing'
-            
-            # Prepare tracking metadata
-            tracking_metadata = {
-                "printful_order_id": order.printful_order_id,
-                "checkout_session_id": checkout_session_id,
-                "payment_intent_id": payment_intent_id,
-                "environment": "production"
-            }
-            
-            # Update tracking info if available
-            shipment = confirmed_order.get('shipment')
-            if shipment:
-                order.tracking_number = shipment.get('tracking_number')
-                order.shipping_carrier = shipment.get('carrier')
-                tracking_metadata["tracking_number"] = shipment.get('tracking_number')
-                tracking_metadata["carrier"] = shipment.get('carrier')
-                
-                # Parse estimated delivery date if available
-                delivery_date_str = shipment.get('estimated_delivery_date')
-                if delivery_date_str:
-                    try:
-                        order.estimated_delivery_date = datetime.strptime(
-                            delivery_date_str, 
-                            "%Y-%m-%d"
-                        )
-                        tracking_metadata["estimated_delivery_date"] = delivery_date_str
-                    except:
-                        pass
-            
-            await db.commit()
-            
-            # Log the order confirmation and status change
-            await log_order_status_change(
-                db=db,
-                order_id=order.id,
-                previous_status=previous_status,
-                new_status='processing',
-                previous_payment_status=order.payment_status,
-                new_payment_status=order.payment_status,
-                previous_fulfillment_status=previous_fulfillment_status,
-                new_fulfillment_status='pending',
-                change_reason="checkout_completed",
-                change_source="stripe",
-                notes="Order confirmed in Printful after checkout completion (production)",
-                change_metadata=tracking_metadata
-            )
-        else:
-            # In non-production environments, keep as draft
-            previous_status = order.status
-            previous_fulfillment_status = order.fulfillment_status
-            order.fulfillment_status = 'draft'
-            order.status = 'draft'
-            
-            await db.commit()
-            
-            # Log that we're in dev mode and not confirming
-            print(f"Development environment detected: Order {order.id} with Printful ID {order.printful_order_id} kept as draft after checkout completion")
-            
-            # Log the development environment status change
-            await log_order_status_change(
-                db=db,
-                order_id=order.id,
-                previous_status=previous_status,
-                new_status='draft',
-                previous_payment_status=order.payment_status,
-                new_payment_status=order.payment_status,
-                previous_fulfillment_status=previous_fulfillment_status,
-                new_fulfillment_status='draft',
-                change_reason="development_environment",
-                change_source="stripe",
-                notes=f"Order kept as draft in {environment} environment after checkout completion",
-                change_metadata={
-                    "printful_order_id": order.printful_order_id,
-                    "checkout_session_id": checkout_session_id,
-                    "payment_intent_id": payment_intent_id,
-                    "environment": environment
-                }
-            )
-        
-        await db.commit()
-    except Exception as e:
-        # Log the error but don't fail the webhook
-        print(f"Error submitting order to Printful during checkout completion: {str(e)}")
-        
-        # Update order status to indicate Printful submission failed
-        previous_fulfillment_status = order.fulfillment_status
-        order.fulfillment_status = 'error'
-        await db.commit()
-        
-        # Log the Printful submission error
-        await log_order_status_change(
-            db=db,
-            order_id=order.id,
-            previous_status=order.status,
-            new_status=order.status,
-            previous_payment_status=order.payment_status,
-            new_payment_status=order.payment_status,
-            previous_fulfillment_status=previous_fulfillment_status,
-            new_fulfillment_status='error',
-            change_reason="printful_submission_error",
-            change_source="stripe",
-            notes=f"Error submitting order to Printful during checkout completion: {str(e)}",
-            change_metadata={
-                "error": str(e),
-                "printful_order_id": order.printful_order_id,
-                "checkout_session_id": checkout_session_id,
-                "payment_intent_id": payment_intent_id
-            }
-        )
+    # Use the shared fulfillment function
+    await handle_fulfillment_after_payment(order, checkout_session_id, payment_intent_id, db)
 
 async def handle_payment_succeeded(payment_intent, db: AsyncSession):
     """
@@ -882,16 +910,34 @@ async def handle_charge_succeeded(charge, db: AsyncSession):
             change_metadata=charge_metadata
         )
     else:
-        # This shouldn't happen if payment_intent.succeeded was processed first
-        # But handle it gracefully
-        await log_error(
+        # Handle first-time charge success - update payment status and trigger fulfillment
+        previous_payment_status = order.payment_status
+        order.payment_status = 'paid'
+        await db.commit()
+        
+        # Log the payment success
+        await log_order_status_change(
             db=db,
-            module="payments", 
-            function="handle_charge_succeeded",
-            message=f"Received charge.succeeded for order {order_id} with payment_status '{order.payment_status}' - this may indicate webhook ordering issues",
-            level="WARNING",
-            related_order_id=int(order_id)
+            order_id=order.id,
+            previous_status=order.status,
+            new_status=order.status,
+            previous_payment_status=previous_payment_status,
+            new_payment_status='paid',
+            previous_fulfillment_status=order.fulfillment_status,
+            new_fulfillment_status=order.fulfillment_status,
+            change_reason="charge_succeeded",
+            change_source="stripe",
+            notes="Payment successfully completed via charge.succeeded",
+            change_metadata={
+                "charge_id": charge_id,
+                "payment_intent_id": payment_intent_id,
+                "charge_amount": charge_amount,
+                "order_total": order.total_amount
+            }
         )
+        
+        # Trigger fulfillment process (same logic as checkout.session.completed)
+        await handle_fulfillment_after_payment(order, charge_id, payment_intent_id, db)
 
 async def handle_charge_failed(charge, db: AsyncSession):
     """
