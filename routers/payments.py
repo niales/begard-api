@@ -356,62 +356,133 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
         
         if environment == "prod":
             print(f"[Fulfillment] Production environment detected - confirming Printful order {order.printful_order_id}")
-            # Confirm the order in Printful
-            confirmed_order = await printful_client.confirm_printful_order_async(
-                order_id=order.printful_order_id,
-                store=store
-            )
-            # Update fulfillment status
-            previous_status = order.status
-            previous_fulfillment_status = order.fulfillment_status
-            order.fulfillment_status = 'pending'
-            order.status = 'processing'
             
-            # Prepare tracking metadata
-            tracking_metadata = {
-                "printful_order_id": order.printful_order_id,
-                "session_or_charge_id": session_or_charge_id,
-                "payment_intent_id": payment_intent_id,
-                "environment": "production"
-            }
-            
-            # Update tracking info if available
-            shipment = confirmed_order.get('shipment')
-            if shipment:
-                order.tracking_number = shipment.get('tracking_number')
-                order.shipping_carrier = shipment.get('carrier')
-                tracking_metadata["tracking_number"] = shipment.get('tracking_number')
-                tracking_metadata["carrier"] = shipment.get('carrier')
+            # Try to confirm the order in Printful with proper error handling
+            try:
+                confirmed_order = await printful_client.confirm_printful_order_async(
+                    order_id=order.printful_order_id,
+                    store=store
+                )
+                print(f"[Fulfillment] Successfully confirmed Printful order {order.printful_order_id}")
                 
-                # Parse estimated delivery date if available
-                delivery_date_str = shipment.get('estimated_delivery_date')
-                if delivery_date_str:
-                    try:
-                        order.estimated_delivery_date = datetime.strptime(
-                            delivery_date_str, 
-                            "%Y-%m-%d"
-                        )
-                        tracking_metadata["estimated_delivery_date"] = delivery_date_str
-                    except:
-                        pass
-            
-            await db.commit()
-            
-            # Log the order confirmation and status change
-            await log_order_status_change(
-                db=db,
-                order_id=order.id,
-                previous_status=previous_status,
-                new_status='processing',
-                previous_payment_status=order.payment_status,
-                new_payment_status=order.payment_status,
-                previous_fulfillment_status=previous_fulfillment_status,
-                new_fulfillment_status='pending',
-                change_reason="payment_completed",
-                change_source="stripe",
-                notes="Order confirmed in Printful after payment completion (production)",
-                change_metadata=tracking_metadata
-            )
+                # Update fulfillment status ONLY if confirmation succeeded
+                previous_status = order.status
+                previous_fulfillment_status = order.fulfillment_status
+                order.fulfillment_status = 'pending'
+                order.status = 'processing'
+                
+                # Prepare tracking metadata
+                tracking_metadata = {
+                    "printful_order_id": order.printful_order_id,
+                    "session_or_charge_id": session_or_charge_id,
+                    "payment_intent_id": payment_intent_id,
+                    "environment": "production",
+                    "confirmation_successful": True
+                }
+                
+                # Update tracking info if available
+                shipment = confirmed_order.get('shipment')
+                if shipment:
+                    order.tracking_number = shipment.get('tracking_number')
+                    order.shipping_carrier = shipment.get('carrier')
+                    tracking_metadata["tracking_number"] = shipment.get('tracking_number')
+                    tracking_metadata["carrier"] = shipment.get('carrier')
+                    
+                    # Parse estimated delivery date if available
+                    delivery_date_str = shipment.get('estimated_delivery_date')
+                    if delivery_date_str:
+                        try:
+                            order.estimated_delivery_date = datetime.strptime(
+                                delivery_date_str, 
+                                "%Y-%m-%d"
+                            )
+                            tracking_metadata["estimated_delivery_date"] = delivery_date_str
+                        except:
+                            pass
+                
+                await db.commit()
+                
+                # Log the successful order confirmation
+                await log_order_status_change(
+                    db=db,
+                    order_id=order.id,
+                    previous_status=previous_status,
+                    new_status='processing',
+                    previous_payment_status=order.payment_status,
+                    new_payment_status=order.payment_status,
+                    previous_fulfillment_status=previous_fulfillment_status,
+                    new_fulfillment_status='pending',
+                    change_reason="printful_confirmed",
+                    change_source="printful",
+                    notes="Order successfully confirmed in Printful after payment completion",
+                    change_metadata=tracking_metadata
+                )
+                
+            except Exception as printful_error:
+                # Printful confirmation failed - handle specific error cases
+                error_message = str(printful_error).lower()
+                print(f"[Fulfillment] Failed to confirm Printful order {order.printful_order_id}: {str(printful_error)}")
+                
+                # Determine specific error type
+                if "insufficient" in error_message and ("fund" in error_message or "balance" in error_message):
+                    error_type = "insufficient_funds"
+                    user_friendly_message = "Insufficient funds in Printful account"
+                elif "invalid" in error_message and "order" in error_message:
+                    error_type = "invalid_order"
+                    user_friendly_message = "Invalid order configuration"
+                elif "product" in error_message and ("unavailable" in error_message or "out of stock" in error_message):
+                    error_type = "product_unavailable"
+                    user_friendly_message = "Product no longer available from supplier"
+                else:
+                    error_type = "printful_error"
+                    user_friendly_message = "Printful service error"
+                
+                # Update order to failed state
+                previous_status = order.status
+                previous_fulfillment_status = order.fulfillment_status
+                order.fulfillment_status = 'error'
+                order.status = 'on_hold'  # Keep payment but hold fulfillment
+                
+                await db.commit()
+                
+                # Log the confirmation failure
+                await log_order_status_change(
+                    db=db,
+                    order_id=order.id,
+                    previous_status=previous_status,
+                    new_status='on_hold',
+                    previous_payment_status=order.payment_status,
+                    new_payment_status=order.payment_status,
+                    previous_fulfillment_status=previous_fulfillment_status,
+                    new_fulfillment_status='error',
+                    change_reason="printful_confirmation_failed",
+                    change_source="printful",
+                    notes=f"Failed to confirm order in Printful: {user_friendly_message}",
+                    change_metadata={
+                        "printful_order_id": order.printful_order_id,
+                        "session_or_charge_id": session_or_charge_id,
+                        "payment_intent_id": payment_intent_id,
+                        "environment": "production",
+                        "error_type": error_type,
+                        "error_message": str(printful_error),
+                        "user_friendly_message": user_friendly_message,
+                        "confirmation_successful": False
+                    }
+                )
+                
+                # Log detailed error for debugging
+                await log_error(
+                    db=db,
+                    module="payments",
+                    function="handle_fulfillment_after_payment",
+                    message=f"Printful order confirmation failed for order {order.id}: {str(printful_error)}",
+                    level="ERROR",
+                    exception=printful_error,
+                    related_order_id=order.id
+                )
+                
+                # Don't re-raise the exception - we've handled it gracefully
+                return
         else:
             # In non-production environments, keep as draft
             print(f"[Fulfillment] Development environment detected - keeping order {order.id} as draft (not confirming in Printful)")
@@ -447,34 +518,50 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
             )
         
         await db.commit()
+        print(f"[Fulfillment] Successfully completed fulfillment process for order {order.id}")
+        
     except Exception as e:
         # Log the error but don't fail the webhook
-        print(f"Error submitting order to Printful during fulfillment: {str(e)}")
+        print(f"[Fulfillment] General error during fulfillment for order {order.id}: {str(e)}")
         
-        # Update order status to indicate Printful submission failed
+        # Update order status to indicate general fulfillment failed
+        previous_status = order.status
         previous_fulfillment_status = order.fulfillment_status
         order.fulfillment_status = 'error'
+        order.status = 'on_hold'  # Keep payment but hold fulfillment
         await db.commit()
         
-        # Log the Printful submission error
+        # Log the general fulfillment error
         await log_order_status_change(
             db=db,
             order_id=order.id,
-            previous_status=order.status,
-            new_status=order.status,
+            previous_status=previous_status,
+            new_status='on_hold',
             previous_payment_status=order.payment_status,
             new_payment_status=order.payment_status,
             previous_fulfillment_status=previous_fulfillment_status,
             new_fulfillment_status='error',
-            change_reason="printful_submission_error",
-            change_source="stripe",
-            notes=f"Error submitting order to Printful during fulfillment: {str(e)}",
+            change_reason="fulfillment_error",
+            change_source="system",
+            notes=f"General error during fulfillment process: {str(e)}",
             change_metadata={
                 "error": str(e),
                 "printful_order_id": order.printful_order_id,
                 "session_or_charge_id": session_or_charge_id,
-                "payment_intent_id": payment_intent_id
+                "payment_intent_id": payment_intent_id,
+                "error_type": "general_fulfillment_error"
             }
+        )
+        
+        # Log detailed error for debugging
+        await log_error(
+            db=db,
+            module="payments",
+            function="handle_fulfillment_after_payment",
+            message=f"General fulfillment error for order {order.id}: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_order_id=order.id
         )
 
 async def handle_checkout_session_completed(checkout_session, db: AsyncSession):
