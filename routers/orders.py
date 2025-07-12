@@ -382,6 +382,7 @@ async def create_order(
             order_id=db_order.id,
             product_id=item_data["product_id"],
             variant_id=item_data["variant_id"],
+            external_variant_id=item_data["external_variant_id"],  # Store external variant ID
             quantity=item_data["quantity"],
             unit_price=item_data["unit_price"],  # Server-verified price
             product_data=item_data["product_data"]  # Store actual product data from Printful

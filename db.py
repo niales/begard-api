@@ -172,6 +172,7 @@ class OrderItem(Base):
     order_id = Column(Integer, ForeignKey('orders.id'), nullable=False)
     product_id = Column(String(64), nullable=False)
     variant_id = Column(String(64), nullable=False)
+    external_variant_id = Column(String(64), nullable=True)  # External variant ID for tracking
     quantity = Column(Integer, nullable=False, default=1)
     unit_price = Column(Integer, nullable=False)  # Stored in cents
     product_data = Column(JSON, nullable=False)  # JSON data of the product at order time
