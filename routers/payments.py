@@ -78,6 +78,8 @@ async def handle_stripe_webhook(
         )
         
         # Handle the event
+        print(f"[Stripe Webhook] Processing event: {event['type']} for order: {related_order_id}")
+        
         if event['type'] == 'checkout.session.completed':
             await handle_checkout_session_completed(event['data']['object'], db)
         elif event['type'] == 'payment_intent.succeeded':
@@ -92,6 +94,10 @@ async def handle_stripe_webhook(
             await handle_charge_failed(event['data']['object'], db)
         elif event['type'] == 'charge.refunded':
             await handle_charge_refunded(event['data']['object'], db)
+        else:
+            print(f"[Stripe Webhook] Unhandled event type: {event['type']}")
+        
+        print(f"[Stripe Webhook] Successfully processed event: {event['type']} for order: {related_order_id}")
         
         return {"status": "success"}
     except Exception as e:
@@ -143,8 +149,11 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
     Handle order fulfillment after successful payment
     Can be called from either checkout.session.completed or charge.succeeded
     """
+    print(f"[Fulfillment] Starting fulfillment for order {order.id} (status: {order.fulfillment_status})")
+    
     # Check if order is already fulfilled to prevent duplicate processing
     if order.fulfillment_status in ['pending', 'shipped', 'delivered']:
+        print(f"[Fulfillment] Order {order.id} already fulfilled (status: {order.fulfillment_status}), skipping")
         await log_order_status_change(
             db=db,
             order_id=order.id,
@@ -343,7 +352,10 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
             await db.commit()
         
         # Check environment and only confirm the order in production
+        print(f"[Fulfillment] Environment: {environment}, Printful order ID: {order.printful_order_id}")
+        
         if environment == "prod":
+            print(f"[Fulfillment] Production environment detected - confirming Printful order {order.printful_order_id}")
             # Confirm the order in Printful
             confirmed_order = await printful_client.confirm_printful_order_async(
                 order_id=order.printful_order_id,
@@ -402,6 +414,7 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
             )
         else:
             # In non-production environments, keep as draft
+            print(f"[Fulfillment] Development environment detected - keeping order {order.id} as draft (not confirming in Printful)")
             previous_status = order.status
             previous_fulfillment_status = order.fulfillment_status
             order.fulfillment_status = 'draft'
@@ -410,7 +423,7 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
             await db.commit()
             
             # Log that we're in dev mode and not confirming
-            print(f"Development environment detected: Order {order.id} with Printful ID {order.printful_order_id} kept as draft after payment completion")
+            print(f"[Fulfillment] Development environment: Order {order.id} with Printful ID {order.printful_order_id} kept as draft after payment completion")
             
             # Log the development environment status change
             await log_order_status_change(
@@ -568,8 +581,7 @@ async def handle_checkout_session_completed(checkout_session, db: AsyncSession):
 
 async def handle_payment_succeeded(payment_intent, db: AsyncSession):
     """
-    Handle a successful payment (payment status update only)
-    Note: Order fulfillment is now handled by checkout.session.completed
+    Handle a successful payment intent - updates payment status and triggers fulfillment
     """
     # Get order from payment intent metadata
     order_id = payment_intent.get('metadata', {}).get('order_id')
@@ -680,6 +692,9 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
         notes=notes,
         change_metadata=payment_metadata
     )
+    
+    # Trigger fulfillment after payment success
+    await handle_fulfillment_after_payment(order, payment_intent_id, payment_intent_id, db)
 
 async def handle_payment_failed(payment_intent, db: AsyncSession):
     """
@@ -876,39 +891,65 @@ async def handle_charge_succeeded(charge, db: AsyncSession):
         )
         return
     
-    # If payment status is not already 'paid', this might be a retry or duplicate
-    # Log the charge success but don't change status if already processed
+    # Check if fulfillment has already been processed
+    fulfillment_already_processed = order.fulfillment_status in ['pending', 'shipped', 'delivered', 'fulfilled']
+    
+    # If payment status is already 'paid', check if we need to trigger fulfillment
     if order.payment_status == 'paid':
-        # Prepare notes and metadata for logging
-        notes = f"Charge confirmed for already paid order (charge_id: {charge_id})"
-        charge_metadata = {
-            "charge_id": charge_id,
-            "payment_intent_id": payment_intent_id,
-            "charge_amount": charge_amount,
-            "order_total": order.total_amount
-        }
-        
-        # Add note if charge was within tolerance but not exact
-        if charge_amount != order.total_amount:
-            amount_difference = abs(charge_amount - order.total_amount)
-            notes += f" (amount difference: {amount_difference} cents, within tolerance)"
-            charge_metadata["amount_difference"] = amount_difference
-            charge_metadata["within_tolerance"] = True
-        
-        await log_order_status_change(
-            db=db,
-            order_id=order.id,
-            previous_status=order.status,
-            new_status=order.status,
-            previous_payment_status=order.payment_status,
-            new_payment_status=order.payment_status,
-            previous_fulfillment_status=order.fulfillment_status,
-            new_fulfillment_status=order.fulfillment_status,
-            change_reason="charge_confirmed",
-            change_source="stripe",
-            notes=notes,
-            change_metadata=charge_metadata
-        )
+        # If fulfillment hasn't been processed, trigger it now (backup in case payment_intent.succeeded didn't handle it)
+        if not fulfillment_already_processed:
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=order.status,
+                new_status=order.status,
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=order.fulfillment_status,
+                new_fulfillment_status=order.fulfillment_status,
+                change_reason="charge_succeeded_backup_fulfillment",
+                change_source="stripe", 
+                notes=f"Triggering fulfillment from charge.succeeded as backup (charge_id: {charge_id})",
+                change_metadata={
+                    "charge_id": charge_id,
+                    "payment_intent_id": payment_intent_id,
+                    "backup_fulfillment": True
+                }
+            )
+            # Trigger fulfillment as backup
+            await handle_fulfillment_after_payment(order, charge_id, payment_intent_id, db)
+        else:
+            # Just log that charge was confirmed for already fulfilled order
+            notes = f"Charge confirmed for already paid and fulfilled order (charge_id: {charge_id})"
+            charge_metadata = {
+                "charge_id": charge_id,
+                "payment_intent_id": payment_intent_id,
+                "charge_amount": charge_amount,
+                "order_total": order.total_amount,
+                "already_fulfilled": True
+            }
+            
+            # Add note if charge was within tolerance but not exact
+            if charge_amount != order.total_amount:
+                amount_difference = abs(charge_amount - order.total_amount)
+                notes += f" (amount difference: {amount_difference} cents, within tolerance)"
+                charge_metadata["amount_difference"] = amount_difference
+                charge_metadata["within_tolerance"] = True
+            
+            await log_order_status_change(
+                db=db,
+                order_id=order.id,
+                previous_status=order.status,
+                new_status=order.status,
+                previous_payment_status=order.payment_status,
+                new_payment_status=order.payment_status,
+                previous_fulfillment_status=order.fulfillment_status,
+                new_fulfillment_status=order.fulfillment_status,
+                change_reason="charge_confirmed",
+                change_source="stripe",
+                notes=notes,
+                change_metadata=charge_metadata
+            )
     else:
         # Handle first-time charge success - update payment status and trigger fulfillment
         previous_payment_status = order.payment_status
@@ -936,7 +977,7 @@ async def handle_charge_succeeded(charge, db: AsyncSession):
             }
         )
         
-        # Trigger fulfillment process (same logic as checkout.session.completed)
+        # Trigger fulfillment process
         await handle_fulfillment_after_payment(order, charge_id, payment_intent_id, db)
 
 async def handle_charge_failed(charge, db: AsyncSession):
