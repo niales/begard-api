@@ -1834,7 +1834,22 @@ async def cancel_order(
             }
         )
         
+        # WARNING: The next two operations must be kept together. First refresh the order,
+        # then immediately load all relationships with selectinload before the session ends.
+        # Removing either of these lines will cause a MissingGreenlet error!
         await db.refresh(order)
+        
+        # Important: This line ensures that all relationships are loaded before
+        # the session ends - DO NOT REMOVE or it will cause the MissingGreenlet error
+        stmt = select(Order).options(
+            selectinload(Order.items),
+            selectinload(Order.address),
+            selectinload(Order.user),
+            selectinload(Order.status_history)
+        ).where(Order.id == order.id)
+        result = await db.execute(stmt)
+        order = result.scalars().first()
+
         return OrderRead.from_orm(order)
     # Check if the order is in a cancellable state
     if order.fulfillment_status in ["fulfilled", "shipped", "canceled", "returned"]:
@@ -1882,8 +1897,22 @@ async def cancel_order(
             }
         )
         
+        # WARNING: The next two operations must be kept together. First refresh the order,
+        # then immediately load all relationships with selectinload before the session ends.
+        # Removing either of these lines will cause a MissingGreenlet error!
         await db.refresh(order)
         
+        # Important: This line ensures that all relationships are loaded before
+        # the session ends - DO NOT REMOVE or it will cause the MissingGreenlet error
+        stmt = select(Order).options(
+            selectinload(Order.items),
+            selectinload(Order.address),
+            selectinload(Order.user),
+            selectinload(Order.status_history)
+        ).where(Order.id == order.id)
+        result = await db.execute(stmt)
+        order = result.scalars().first()
+
         return OrderRead.from_orm(order)
     except Exception as e:
         # Provide detailed error message
@@ -1953,7 +1982,22 @@ async def admin_cancel_order(
             }
         )
         
+        # WARNING: The next two operations must be kept together. First refresh the order,
+        # then immediately load all relationships with selectinload before the session ends.
+        # Removing either of these lines will cause a MissingGreenlet error!
         await db.refresh(order)
+        
+        # Important: This line ensures that all relationships are loaded before
+        # the session ends - DO NOT REMOVE or it will cause the MissingGreenlet error
+        stmt = select(Order).options(
+            selectinload(Order.items),
+            selectinload(Order.address),
+            selectinload(Order.user),
+            selectinload(Order.status_history)
+        ).where(Order.id == order.id)
+        result = await db.execute(stmt)
+        order = result.scalars().first()
+
         return OrderRead.from_orm(order)
     # Check if the order is in a cancellable state
     if order.fulfillment_status in ["fulfilled", "shipped", "canceled", "returned"]:
@@ -2001,8 +2045,22 @@ async def admin_cancel_order(
             }
         )
         
+        # WARNING: The next two operations must be kept together. First refresh the order,
+        # then immediately load all relationships with selectinload before the session ends.
+        # Removing either of these lines will cause a MissingGreenlet error!
         await db.refresh(order)
         
+        # Important: This line ensures that all relationships are loaded before
+        # the session ends - DO NOT REMOVE or it will cause the MissingGreenlet error
+        stmt = select(Order).options(
+            selectinload(Order.items),
+            selectinload(Order.address),
+            selectinload(Order.user),
+            selectinload(Order.status_history)
+        ).where(Order.id == order.id)
+        result = await db.execute(stmt)
+        order = result.scalars().first()
+
         return OrderRead.from_orm(order)
     except Exception as e:
         # Provide detailed error message
