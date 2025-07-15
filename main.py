@@ -245,7 +245,23 @@ async def get_product_detail(
             product_data = await printful_client.fetch_printful_product_detail_async(int(product_id), store, db)
             product_detail = printful_client.convert_printful_product_detail_to_model(product_data)
             
-            # Apply database enrichments
+            # Apply database enrichments for product-level fields
+            stmt = select(EnrichedProduct).where(
+                EnrichedProduct.product_id == product_id,
+                EnrichedProduct.source == 'printful'
+            )
+            result = await db.execute(stmt)
+            enriched_product = result.scalar_one_or_none()
+            
+            if enriched_product:
+                product_detail.audience = enriched_product.audience
+                product_detail.category = enriched_product.category
+                product_detail.featured = enriched_product.featured
+                product_detail.begard_approved = enriched_product.begard_approved
+                product_detail.description = enriched_product.description
+                product_detail.for_sale = enriched_product.for_sale
+            
+            # Apply database enrichments for variants
             if product_detail.sync_variants:
                 # Convert SyncVariants to Variants for enrichment
                 variants = []
