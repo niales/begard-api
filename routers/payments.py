@@ -15,6 +15,7 @@ import stripe_client
 import printful_client
 import tax_service
 from utils.logging import log_webhook_event, log_error, APICallTimer, log_order_status_change
+from services.email import send_order_confirmation_email
 
 # Payment tolerance configuration
 PAYMENT_TOLERANCE_CENTS = 5  # Allow payments to be off by up to 5 cents
@@ -181,6 +182,23 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
     
     if not order_items:
         return
+        
+    # Send order confirmation email
+    try:
+        await send_order_confirmation_email(order.id, db)
+        print(f"[Fulfillment] Order confirmation email sent for order {order.id}")
+    except Exception as e:
+        # Log the error but continue with fulfillment
+        print(f"[Fulfillment] Failed to send order confirmation email for order {order.id}: {str(e)}")
+        await log_error(
+            db=db,
+            module="payments",
+            function="handle_fulfillment_after_payment",
+            message=f"Failed to send order confirmation email: {str(e)}",
+            level="WARNING",
+            exception=e,
+            related_order_id=order.id
+        )
     
     # Get Printful store
     try:

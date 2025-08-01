@@ -22,6 +22,9 @@ def enrich_products_from_db(products: List[Product], db: Session) -> List[Produc
     
     # Enrich each product
     for product in products:
+        # Default to not for sale
+        product.for_sale = False
+        
         if str(product.id) in enriched_map:
             ep = enriched_map[str(product.id)]
             product.audience = ep.audience
@@ -29,6 +32,7 @@ def enrich_products_from_db(products: List[Product], db: Session) -> List[Produc
             product.featured = ep.featured
             product.begard_approved = ep.begard_approved
             product.description = ep.description
+            product.for_sale = ep.for_sale
     
     return products
 
@@ -48,6 +52,9 @@ async def enrich_products_from_db_async(products: List[Product], db: AsyncSessio
     
     # Enrich each product
     for product in products:
+        # Default to not for sale
+        product.for_sale = False
+        
         if str(product.id) in enriched_map:
             ep = enriched_map[str(product.id)]
             product.audience = ep.audience
