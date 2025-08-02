@@ -153,7 +153,7 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
     print(f"[Fulfillment] Starting fulfillment for order {order.id} (status: {order.fulfillment_status})")
     
     # Check if order is already fulfilled to prevent duplicate processing
-    if order.fulfillment_status in ['pending', 'shipped', 'delivered']:
+    if order.fulfillment_status in ['fulfilled', 'shipped']:
         print(f"[Fulfillment] Order {order.id} already fulfilled (status: {order.fulfillment_status}), skipping")
         await log_order_status_change(
             db=db,
@@ -608,7 +608,7 @@ async def handle_checkout_session_completed(checkout_session, db: AsyncSession):
         return
     
     # Check if order is already fulfilled to prevent duplicate processing
-    if order.fulfillment_status in ['pending', 'shipped', 'delivered']:
+    if order.fulfillment_status in ['fulfilled', 'shipped']:
         await log_order_status_change(
             db=db,
             order_id=order.id,
@@ -997,7 +997,7 @@ async def handle_charge_succeeded(charge, db: AsyncSession):
         return
     
     # Check if fulfillment has already been processed
-    fulfillment_already_processed = order.fulfillment_status in ['pending', 'shipped', 'delivered', 'fulfilled']
+    fulfillment_already_processed = order.fulfillment_status in ['fulfilled', 'shipped']
     
     # If payment status is already 'paid', check if we need to trigger fulfillment
     if order.payment_status == 'paid':
