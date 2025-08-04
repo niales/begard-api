@@ -15,9 +15,13 @@ curl --request POST \
     "order_updated",
     "order_canceled",
     "order_failed",
+    "order_refunded",
+    "order_put_hold",
+    "order_remove_hold",
+    "order_put_hold_approval",
     "package_shipped",
     "package_returned",
-    "product_updated"
+    "shipment_out_of_stock"
   ]
 }'
 
@@ -43,7 +47,9 @@ Event Types by Category:
 
 🚚 FULFILLMENT:
 - shipment_sent: Package shipped to customer
+- package_shipped: Package shipped to customer (alias for shipment_sent)
 - shipment_returned: Package returned
+- package_returned: Package returned (alias for shipment_returned)
 - shipment_out_of_stock: Item out of stock
 
 📋 PRODUCT MANAGEMENT:
@@ -264,8 +270,12 @@ async def handle_printful_webhook_obfuscated(
             await handle_order_created(data, db)
         elif event_type == "shipment_sent":
             await handle_shipment_sent(data, db)
+        elif event_type == "package_shipped":
+            await handle_shipment_sent(data, db)  # Use same handler as shipment_sent
         elif event_type == "shipment_returned":
             await handle_shipment_returned(data, db)
+        elif event_type == "package_returned":
+            await handle_shipment_returned(data, db)  # Use same handler as shipment_returned
         elif event_type == "order_failed":
             await handle_order_failed(data, db)
         elif event_type == "order_canceled":
