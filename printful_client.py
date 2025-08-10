@@ -76,69 +76,134 @@ async def get_printful_store_async(db: AsyncSession) -> PrintfulStore:
         raise
 
 def fetch_printful_products(store: PrintfulStore) -> List[Dict]:
-    """Fetch products from Printful API (SYNC version)"""
+    """Fetch ALL products from Printful API (SYNC version) using pagination."""
     api_key = store.token
     headers = {
         "Authorization": f"Bearer {api_key}",
         "X-PF-Store-Id": store.store_id
     }
-    response = requests.get("https://api.printful.com/store/products", headers=headers)
-    if response.status_code != 200:
-        raise ValueError(f"Failed to fetch products from Printful: {response.text}")
-    
-    data = response.json()
-    return data.get("result", [])
+
+    results: List[Dict] = []
+    offset: int = 0
+    limit: int = 100
+
+    # Safety to avoid infinite loops if API misbehaves
+    max_pages: int = 1000
+    pages_processed: int = 0
+
+    while True:
+        response = requests.get(
+            "https://api.printful.com/store/products",
+            headers=headers,
+            params={"limit": limit, "offset": offset}
+        )
+        if response.status_code != 200:
+            raise ValueError(f"Failed to fetch products from Printful: {response.text}")
+
+        data = response.json() or {}
+        page_items: List[Dict] = data.get("result", []) or []
+        results.extend(page_items)
+
+        paging = data.get("paging") or {}
+        total = paging.get("total")
+        this_limit = paging.get("limit", limit)
+        this_offset = paging.get("offset", offset)
+
+        pages_processed += 1
+        if total is not None:
+            # Stop when we've covered all items
+            if (this_offset + this_limit) >= total:
+                break
+        else:
+            # Fallback: stop if we received fewer than requested
+            if len(page_items) < limit:
+                break
+
+        offset = this_offset + this_limit
+        if pages_processed >= max_pages:
+            break
+
+    return results
 
 async def fetch_printful_products_async(store: PrintfulStore, db: AsyncSession) -> List[Dict]:
-    """Fetch products from Printful API (ASYNC version)"""
+    """Fetch ALL products from Printful API (ASYNC version) using pagination."""
     api_key = store.token
     headers = {
         "Authorization": f"Bearer {api_key}",
         "X-PF-Store-Id": store.store_id
     }
-    
-    # Define the request data for logging
-    request_data = {
-        "headers": {
-            "Authorization": "Bearer ***REDACTED***",  # Don't log actual token
-            "X-PF-Store-Id": store.store_id
-        }
-    }
-    
-    async with APICallTimer(
-        db=db,
-        service="printful",
-        endpoint="/store/products",
-        method="GET",
-        request_data=request_data
-    ) as timer:
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get("https://api.printful.com/store/products", headers=headers)
-                timer.status_code = response.status_code
-                if response.status_code != 200:
-                    error_message = f"Failed to fetch products from Printful: {response.text}"
-                    timer.error_message = error_message
-                    timer.success = False
-                    # Save error response data
-                    timer.response_data = {"status_code": response.status_code, "error": response.text}
-                    raise ValueError(error_message)
-                data = response.json()
-                # Save the full response data for logging
-                timer.response_data = data
-                return data.get("result", [])
-        except Exception as e:
-            timer.success = False
-            timer.error_message = str(e)
-            await log_error(
-                db=db,
-                module="printful_client",
-                function="fetch_printful_products_async",
-                message=f"Error fetching products from Printful: {str(e)}",
-                level="ERROR",
-                exception=e
-            )
-            raise
+
+    results: List[Dict] = []
+    offset: int = 0
+    limit: int = 100
+    max_pages: int = 1000
+    pages_processed: int = 0
+
+    try:
+        async with httpx.AsyncClient() as client:
+            while True:
+                request_data = {
+                    "headers": {
+                        "Authorization": "Bearer ***REDACTED***",
+                        "X-PF-Store-Id": store.store_id
+                    },
+                    "params": {"limit": limit, "offset": offset}
+                }
+
+                async with APICallTimer(
+                    db=db,
+                    service="printful",
+                    endpoint="/store/products",
+                    method="GET",
+                    request_data=request_data
+                ) as timer:
+                    response = await client.get(
+                        "https://api.printful.com/store/products",
+                        headers=headers,
+                        params={"limit": limit, "offset": offset}
+                    )
+                    timer.status_code = response.status_code
+                    if response.status_code != 200:
+                        error_message = f"Failed to fetch products from Printful: {response.text}"
+                        timer.error_message = error_message
+                        timer.success = False
+                        timer.response_data = {"status_code": response.status_code, "error": response.text}
+                        raise ValueError(error_message)
+
+                    data = response.json() or {}
+                    timer.response_data = data
+
+                    page_items: List[Dict] = data.get("result", []) or []
+                    results.extend(page_items)
+
+                    paging = data.get("paging") or {}
+                    total = paging.get("total")
+                    this_limit = paging.get("limit", limit)
+                    this_offset = paging.get("offset", offset)
+
+                pages_processed += 1
+                if total is not None:
+                    if (this_offset + this_limit) >= total:
+                        break
+                else:
+                    if len(page_items) < limit:
+                        break
+
+                offset = this_offset + this_limit
+                if pages_processed >= max_pages:
+                    break
+
+        return results
+    except Exception as e:
+        await log_error(
+            db=db,
+            module="printful_client",
+            function="fetch_printful_products_async",
+            message=f"Error fetching products from Printful: {str(e)}",
+            level="ERROR",
+            exception=e
+        )
+        raise
 
 def fetch_printful_product_detail(product_id: int, store: PrintfulStore) -> Dict:
     """Fetch product detail from Printful API (SYNC version)"""
