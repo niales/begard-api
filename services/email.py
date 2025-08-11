@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.future import select
 
-from auth import conf as email_conf
+from auth import conf as email_conf, FRONTEND_URL
 from db import Order, User, OrderItem, Address
 
 async def send_order_confirmation_email(order_id: int, db: AsyncSession) -> None:
@@ -56,6 +56,7 @@ async def send_order_confirmation_email(order_id: int, db: AsyncSession) -> None
     total_amount = order.total_amount
     
     # Prepare email data
+    base_frontend_url = FRONTEND_URL.rstrip("/") if FRONTEND_URL else ""
     template_data = {
         "customer_name": order.user.full_name or "Valued Customer",
         "customer_email": order.user.email,
@@ -68,7 +69,7 @@ async def send_order_confirmation_email(order_id: int, db: AsyncSession) -> None
         "tax_amount": f"${tax_amount / 100:.2f}" if tax_amount > 0 else None,
         "total_amount": f"${total_amount / 100:.2f}",
         "year": datetime.now().year,
-        "order_tracking_url": f"https://begard.co/orders/{order.id}",  # Adjust this URL as needed
+        "order_tracking_url": f"{base_frontend_url}/order/{order.id}",
         **shipping_data
     }
     
