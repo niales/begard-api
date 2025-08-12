@@ -681,8 +681,10 @@ async def handle_checkout_session_completed(checkout_session, db: AsyncSession):
         # Don't proceed with order fulfillment
         return
     
-    # Use the shared fulfillment function
-    await handle_fulfillment_after_payment(order, checkout_session_id, payment_intent_id, db)
+    # Single source of truth: do not trigger fulfillment here.
+    # Fulfillment (and sending confirmation email) happens only on payment_intent.succeeded
+    print(f"[Stripe Webhook] checkout.session.completed observed for order {order.id}; fulfillment handled by payment_intent.succeeded")
+    return
 
 async def handle_payment_succeeded(payment_intent, db: AsyncSession):
     """
@@ -1003,6 +1005,7 @@ async def handle_charge_succeeded(charge, db: AsyncSession):
     if order.payment_status == 'paid':
         # If fulfillment hasn't been processed, trigger it now (backup in case payment_intent.succeeded didn't handle it)
         if not fulfillment_already_processed:
+            # Single source of truth: do not trigger fulfillment from charge.succeeded
             await log_order_status_change(
                 db=db,
                 order_id=order.id,
@@ -1012,17 +1015,15 @@ async def handle_charge_succeeded(charge, db: AsyncSession):
                 new_payment_status=order.payment_status,
                 previous_fulfillment_status=order.fulfillment_status,
                 new_fulfillment_status=order.fulfillment_status,
-                change_reason="charge_succeeded_backup_fulfillment",
+                change_reason="charge_succeeded_ignored",
                 change_source="stripe", 
-                notes=f"Triggering fulfillment from charge.succeeded as backup (charge_id: {charge_id})",
+                notes=f"Observed charge.succeeded (charge_id: {charge_id}); fulfillment handled by payment_intent.succeeded",
                 change_metadata={
                     "charge_id": charge_id,
                     "payment_intent_id": payment_intent_id,
-                    "backup_fulfillment": True
+                    "handled_by": "payment_intent.succeeded"
                 }
             )
-            # Trigger fulfillment as backup
-            await handle_fulfillment_after_payment(order, charge_id, payment_intent_id, db)
         else:
             # Just log that charge was confirmed for already fulfilled order
             notes = f"Charge confirmed for already paid and fulfilled order (charge_id: {charge_id})"
@@ -1082,8 +1083,9 @@ async def handle_charge_succeeded(charge, db: AsyncSession):
             }
         )
         
-        # Trigger fulfillment process
-        await handle_fulfillment_after_payment(order, charge_id, payment_intent_id, db)
+        # Single source of truth: do not trigger fulfillment from charge.succeeded
+        print(f"[Stripe Webhook] charge.succeeded observed for order {order.id}; fulfillment handled by payment_intent.succeeded")
+        return
 
 async def handle_charge_failed(charge, db: AsyncSession):
     """
