@@ -1213,6 +1213,30 @@ async def get_all_orders(
     orders = result.scalars().all()
     return [OrderRead.from_orm(order) for order in orders]
 
+@router.get("/admin/{order_id}", response_model=OrderRead)
+async def admin_get_order(
+    order_id: int,
+    user: User = Depends(current_superuser),
+    db: AsyncSession = Depends(get_db)
+):
+    """Admin endpoint to get order details for any order by ID"""
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.user),
+        selectinload(Order.status_history)
+    ).where(Order.id == order_id)
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found"
+        )
+    
+    return OrderRead.from_orm(order)
+
 @router.put("/admin/{order_id}", response_model=OrderRead)
 async def admin_update_order(
     order_id: int,
