@@ -146,6 +146,8 @@ class Order(Base):
     fulfillment_status = Column(String(50), nullable=True)  # draft, pending, fulfilled, canceled, etc.
     tracking_number = Column(String(255), nullable=True)
     shipping_carrier = Column(String(100), nullable=True)
+    tracking_url = Column(String(1024), nullable=True)
+    printful_dashboard_url = Column(String(1024), nullable=True)
     estimated_delivery_date = Column(DateTime, nullable=True)
     shipping_cost = Column(Integer, nullable=True)  # Stored in cents
     shipping_method = Column(String(100), nullable=True)  # Name of the shipping method
@@ -165,6 +167,7 @@ class Order(Base):
     user = relationship("User", back_populates="orders")
     items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")
     address = relationship("Address", foreign_keys=[shipping_address_id])
+    shipments = relationship("OrderShipment", back_populates="order", cascade="all, delete-orphan")
 
 class OrderItem(Base):
     __tablename__ = 'order_items'
@@ -182,6 +185,43 @@ class OrderItem(Base):
     
     # Relationships
     order = relationship("Order", back_populates="items")
+
+class OrderShipment(Base):
+    __tablename__ = 'order_shipments'
+    id = Column(Integer, primary_key=True, index=True)
+    order_id = Column(Integer, ForeignKey('orders.id', ondelete='CASCADE'), nullable=False, index=True)
+    # Printful shipment identifier
+    printful_shipment_id = Column(String(64), nullable=False, index=True)
+    status = Column(String(50), nullable=True)
+    carrier = Column(String(100), nullable=True)
+    service = Column(String(255), nullable=True)
+    location = Column(String(16), nullable=True)  # e.g., US, EU, CN
+    ship_date = Column(String(20), nullable=True)  # keep as string (YYYY-MM-DD) from Printful
+    shipped_at = Column(DateTime, nullable=True)
+    tracking_number = Column(String(255), nullable=True)
+    tracking_url = Column(String(1024), nullable=True)
+    packing_slip_url = Column(String(1024), nullable=True)
+    reshipment = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    # Relationships
+    order = relationship("Order", back_populates="shipments")
+    items = relationship("OrderShipmentItem", back_populates="shipment", cascade="all, delete-orphan")
+
+class OrderShipmentItem(Base):
+    __tablename__ = 'order_shipment_items'
+    id = Column(Integer, primary_key=True, index=True)
+    shipment_id = Column(Integer, ForeignKey('order_shipments.id', ondelete='CASCADE'), nullable=False, index=True)
+    order_item_id = Column(Integer, ForeignKey('order_items.id', ondelete='CASCADE'), nullable=True, index=True)
+    # Redundant reference to Printful item id to assist mapping
+    printful_item_id = Column(String(64), nullable=True, index=True)
+    quantity = Column(Integer, nullable=False, default=1)
+    picked = Column(Integer, nullable=True)
+    printed = Column(Integer, nullable=True)
+
+    # Relationships
+    shipment = relationship("OrderShipment", back_populates="items")
 
 class EnrichedProduct(Base):
     __tablename__ = 'enriched_products'

@@ -51,7 +51,7 @@ import os
 from pydantic import BaseModel
 from sqlalchemy.orm import selectinload
 
-from db import get_db, User, Order, OrderItem, Address
+from db import get_db, User, Order, OrderItem, Address, OrderShipment, OrderShipmentItem
 from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption, OrderStatusHistoryRead
 from auth import current_active_user, current_superuser, current_verified_user
 import printful_client
@@ -602,7 +602,8 @@ async def get_user_orders(
     stmt = select(Order).options(
         selectinload(Order.items),
         selectinload(Order.address),
-        selectinload(Order.status_history)
+        selectinload(Order.status_history),
+        selectinload(Order.shipments).selectinload(OrderShipment.items)
     ).where(Order.user_id == user.id)
     result = await db.execute(stmt)
     orders = result.scalars().all()
@@ -617,7 +618,8 @@ async def get_order(
     stmt = select(Order).options(
         selectinload(Order.items),
         selectinload(Order.address),
-        selectinload(Order.status_history)
+        selectinload(Order.status_history),
+        selectinload(Order.shipments).selectinload(OrderShipment.items)
     ).where(
         and_(
             Order.id == order_id,
@@ -1207,7 +1209,8 @@ async def get_all_orders(
     stmt = select(Order).options(
         selectinload(Order.items),
         selectinload(Order.address),
-        selectinload(Order.status_history)
+        selectinload(Order.status_history),
+        selectinload(Order.shipments).selectinload(OrderShipment.items)
     )
     result = await db.execute(stmt)
     orders = result.scalars().all()
@@ -1224,7 +1227,8 @@ async def admin_get_order(
         selectinload(Order.items),
         selectinload(Order.address),
         selectinload(Order.user),
-        selectinload(Order.status_history)
+        selectinload(Order.status_history),
+        selectinload(Order.shipments).selectinload(OrderShipment.items)
     ).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()

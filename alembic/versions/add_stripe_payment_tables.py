@@ -58,6 +58,8 @@ def upgrade():
     op.add_column('orders', sa.Column('shipping_carrier', sa.String(length=100), nullable=True))
     op.add_column('orders', sa.Column('estimated_delivery_date', sa.DateTime(), nullable=True))
     op.add_column('orders', sa.Column('shipping_cost', sa.Integer(), nullable=True))
+    op.add_column('orders', sa.Column('tracking_url', sa.String(length=255), nullable=True))
+    op.add_column('orders', sa.Column('printful_dashboard_url', sa.String(length=255), nullable=True))
     
     # Add foreign key for payment_method_id to orders table
     op.create_foreign_key(
@@ -86,6 +88,8 @@ def downgrade():
     op.drop_column('orders', 'shipping_carrier')
     op.drop_column('orders', 'estimated_delivery_date')
     op.drop_column('orders', 'shipping_cost')
+    op.drop_column('orders', 'tracking_url')
+    op.drop_column('orders', 'printful_dashboard_url')
     
     # Drop payment_methods table
     op.drop_table('payment_methods')

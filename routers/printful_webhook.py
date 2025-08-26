@@ -65,14 +65,14 @@ Event Types by Category:
 
 from fastapi import APIRouter, Depends, status, Request, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, and_
 from sqlalchemy.orm import selectinload
 from typing import Dict, Any
 import json
 from datetime import datetime
 import os
 
-from db import get_db, Order
+from db import get_db, Order, OrderShipment, OrderShipmentItem
 import printful_client
 from utils.logging import log_webhook_event, log_error, log_order_status_change
 
@@ -555,14 +555,17 @@ async def handle_shipment_sent(data: Dict[str, Any], db: AsyncSession):
         order.status = "shipped"
         order.fulfillment_status = "fulfilled"
         
-        # Update tracking information
+        # Update tracking information (order-level) and persist shipment entities
         shipping = data.get("shipping", {})
         tracking_metadata = {}
         if shipping:
             order.tracking_number = shipping.get("tracking_number")
             order.shipping_carrier = shipping.get("carrier")
+            order.tracking_url = shipping.get("tracking_url")
             tracking_metadata["tracking_number"] = shipping.get("tracking_number")
             tracking_metadata["carrier"] = shipping.get("carrier")
+            if shipping.get("tracking_url"):
+                tracking_metadata["tracking_url"] = shipping.get("tracking_url")
             
             # Parse estimated delivery date if available
             delivery_date = shipping.get("estimated_delivery_date")
@@ -572,6 +575,53 @@ async def handle_shipment_sent(data: Dict[str, Any], db: AsyncSession):
                     tracking_metadata["estimated_delivery_date"] = delivery_date
                 except:
                     pass
+
+        # Persist all shipments from payload if present
+        order_data = data.get("order", {})
+        shipments = order_data.get("shipments", [])
+        for s in shipments:
+            printful_shipment_id = str(s.get("id")) if s.get("id") is not None else None
+            if not printful_shipment_id:
+                continue
+            # Find existing
+            stmt_ship = select(OrderShipment).where(
+                and_(OrderShipment.order_id == order.id, OrderShipment.printful_shipment_id == printful_shipment_id)
+            )
+            result_ship = await db.execute(stmt_ship)
+            shipment_entity = result_ship.scalars().first()
+            if not shipment_entity:
+                shipment_entity = OrderShipment(order_id=order.id, printful_shipment_id=printful_shipment_id)
+                db.add(shipment_entity)
+            # Update fields
+            shipment_entity.status = s.get("status")
+            shipment_entity.carrier = s.get("carrier")
+            shipment_entity.service = s.get("service")
+            shipment_entity.location = s.get("location")
+            shipment_entity.ship_date = s.get("ship_date")
+            shipped_at_ts = s.get("shipped_at")
+            try:
+                shipment_entity.shipped_at = datetime.fromtimestamp(int(shipped_at_ts)) if shipped_at_ts else None
+            except:
+                shipment_entity.shipped_at = None
+            shipment_entity.tracking_number = s.get("tracking_number")
+            shipment_entity.tracking_url = s.get("tracking_url")
+            shipment_entity.packing_slip_url = s.get("packing_slip_url")
+            shipment_entity.reshipment = bool(s.get("reshipment", False))
+            # Map items
+            shipment_items = s.get("items", [])
+            # Clear and recreate simple mapping for idempotency
+            if shipment_entity.items:
+                for existing in list(shipment_entity.items):
+                    await db.delete(existing)
+            for si in shipment_items:
+                oi = OrderShipmentItem(
+                    shipment=shipment_entity,
+                    printful_item_id=str(si.get("item_id")) if si.get("item_id") is not None else None,
+                    quantity=int(si.get("quantity", 0) or 0),
+                    picked=si.get("picked"),
+                    printed=si.get("printed")
+                )
+                db.add(oi)
         
         await db.commit()
         
@@ -914,6 +964,58 @@ async def handle_order_updated(data: Dict[str, Any], db: AsyncSession):
         if "dashboard_url" in order_data:
             order.printful_dashboard_url = order_data["dashboard_url"]
             update_metadata["dashboard_url"] = order_data["dashboard_url"]
+        
+        # Upsert shipment entities and order-level tracking when present
+        shipments = order_data.get("shipments", [])
+        for s in shipments:
+            printful_shipment_id = str(s.get("id")) if s.get("id") is not None else None
+            if not printful_shipment_id:
+                continue
+            # Find existing shipment
+            stmt_ship = select(OrderShipment).where(
+                and_(OrderShipment.order_id == order.id, OrderShipment.printful_shipment_id == printful_shipment_id)
+            )
+            result_ship = await db.execute(stmt_ship)
+            shipment_entity = result_ship.scalars().first()
+            if not shipment_entity:
+                shipment_entity = OrderShipment(order_id=order.id, printful_shipment_id=printful_shipment_id)
+                db.add(shipment_entity)
+            shipment_entity.status = s.get("status")
+            shipment_entity.carrier = s.get("carrier")
+            shipment_entity.service = s.get("service")
+            shipment_entity.location = s.get("location")
+            shipment_entity.ship_date = s.get("ship_date")
+            shipped_at_ts = s.get("shipped_at")
+            try:
+                shipment_entity.shipped_at = datetime.fromtimestamp(int(shipped_at_ts)) if shipped_at_ts else None
+            except:
+                shipment_entity.shipped_at = None
+            shipment_entity.tracking_number = s.get("tracking_number")
+            shipment_entity.tracking_url = s.get("tracking_url")
+            shipment_entity.packing_slip_url = s.get("packing_slip_url")
+            shipment_entity.reshipment = bool(s.get("reshipment", False))
+            # If any shipment provides tracking details, also update order-level fields for convenience
+            if s.get("tracking_number"):
+                order.tracking_number = s.get("tracking_number")
+            if s.get("carrier"):
+                order.shipping_carrier = s.get("carrier")
+            if s.get("tracking_url"):
+                order.tracking_url = s.get("tracking_url")
+                update_metadata["tracking_url"] = s.get("tracking_url")
+            # Map items
+            shipment_items = s.get("items", [])
+            if shipment_entity.items:
+                for existing in list(shipment_entity.items):
+                    await db.delete(existing)
+            for si in shipment_items:
+                oi = OrderShipmentItem(
+                    shipment=shipment_entity,
+                    printful_item_id=str(si.get("item_id")) if si.get("item_id") is not None else None,
+                    quantity=int(si.get("quantity", 0) or 0),
+                    picked=si.get("picked"),
+                    printed=si.get("printed")
+                )
+                db.add(oi)
         
         await db.commit()
         

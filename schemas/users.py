@@ -139,6 +139,37 @@ class OrderBase(BaseModel):
     shipping_address: Optional[str] = None
     shipping_address_id: Optional[int] = None
 
+class OrderShipmentItemRead(BaseModel):
+    id: int
+    shipment_id: int
+    order_item_id: Optional[int] = None
+    printful_item_id: Optional[str] = None
+    quantity: int
+    picked: Optional[int] = None
+    printed: Optional[int] = None
+
+    model_config = {"from_attributes": True}
+
+class OrderShipmentRead(BaseModel):
+    id: int
+    order_id: int
+    printful_shipment_id: str
+    status: Optional[str] = None
+    carrier: Optional[str] = None
+    service: Optional[str] = None
+    location: Optional[str] = None
+    ship_date: Optional[str] = None
+    shipped_at: Optional[datetime] = None
+    tracking_number: Optional[str] = None
+    tracking_url: Optional[str] = None
+    packing_slip_url: Optional[str] = None
+    reshipment: bool = False
+    created_at: datetime
+    updated_at: datetime
+    items: Optional[List[OrderShipmentItemRead]] = None
+
+    model_config = {"from_attributes": True}
+
 class ShippingRateItem(BaseModel):
     variant_id: int
     quantity: int
@@ -185,6 +216,8 @@ class OrderRead(OrderBase):
     fulfillment_status: Optional[str] = None
     tracking_number: Optional[str] = None
     shipping_carrier: Optional[str] = None
+    tracking_url: Optional[str] = None
+    printful_dashboard_url: Optional[str] = None
     estimated_delivery_date: Optional[datetime] = None
     shipping_cost: Optional[int] = None
     tax_amount: int = 0
@@ -192,6 +225,7 @@ class OrderRead(OrderBase):
     created_at: datetime
     items: List[OrderItemRead]
     status_history: Optional[List[OrderStatusHistoryRead]] = None
+    shipments: Optional[List[OrderShipmentRead]] = None
     
     model_config = {"from_attributes": True}
 

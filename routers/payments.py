@@ -403,8 +403,11 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
                 if shipment:
                     order.tracking_number = shipment.get('tracking_number')
                     order.shipping_carrier = shipment.get('carrier')
+                    order.tracking_url = shipment.get('tracking_url')
                     tracking_metadata["tracking_number"] = shipment.get('tracking_number')
                     tracking_metadata["carrier"] = shipment.get('carrier')
+                    if shipment.get('tracking_url'):
+                        tracking_metadata["tracking_url"] = shipment.get('tracking_url')
                     
                     # Parse estimated delivery date if available
                     delivery_date_str = shipment.get('estimated_delivery_date')
