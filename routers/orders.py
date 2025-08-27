@@ -2162,4 +2162,93 @@ async def admin_get_order_status_history(
     result = await db.execute(stmt)
     status_history = result.scalars().all()
     
-    return [OrderStatusHistoryRead.from_orm(history) for history in status_history] 
+    return [OrderStatusHistoryRead.from_orm(history) for history in status_history]
+
+@router.post("/admin/{order_id}/resend-confirmation")
+async def admin_resend_confirmation_email(
+    order_id: int,
+    admin: User = Depends(current_superuser),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Admin endpoint to manually resend order confirmation email
+    """
+    # Get the order with user information
+    stmt = select(Order).options(
+        selectinload(Order.user),
+        selectinload(Order.items),
+        selectinload(Order.address)
+    ).where(Order.id == order_id)
+    result = await db.execute(stmt)
+    order = result.scalars().first()
+    
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found"
+        )
+    
+    if not order.user:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Order has no associated user"
+        )
+    
+    if not order.user.email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="User has no email address"
+        )
+    
+    try:
+        # Import the email service function
+        from services.email import send_order_confirmation_email
+        
+        # Send the confirmation email
+        await send_order_confirmation_email(order_id, db)
+        
+        # Log the manual email resend action
+        await log_order_status_change(
+            db=db,
+            order_id=order.id,
+            previous_status=order.status,
+            new_status=order.status,
+            previous_payment_status=order.payment_status,
+            new_payment_status=order.payment_status,
+            previous_fulfillment_status=order.fulfillment_status,
+            new_fulfillment_status=order.fulfillment_status,
+            change_reason="admin_email_resend",
+            change_source="admin",
+            notes=f"Order confirmation email manually resent by admin to {order.user.email}",
+            changed_by_user_id=admin.id,
+            change_metadata={
+                "action": "resend_confirmation_email",
+                "recipient_email": order.user.email,
+                "admin_user_id": admin.id
+            }
+        )
+        
+        return {
+            "success": True,
+            "message": f"Confirmation email resent to {order.user.email}",
+            "order_id": order_id,
+            "recipient_email": order.user.email
+        }
+        
+    except Exception as e:
+        # Log the error
+        await log_error(
+            db=db,
+            module="routers.orders",
+            function="admin_resend_confirmation_email",
+            message=f"Failed to resend confirmation email for order {order_id}: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_order_id=order_id,
+            related_user_id=order.user.id
+        )
+        
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to resend confirmation email: {str(e)}"
+        ) 

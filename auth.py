@@ -19,11 +19,9 @@ from fastapi_users.manager import IntegerIDMixin
 from passlib.context import CryptContext
 from sqlalchemy.exc import IntegrityError
 
-# Import fastapi-mail
-from fastapi_mail import ConnectionConfig, FastMail, MessageSchema, MessageType
-
 from db import User, get_user_db, get_access_token_db, AccessToken
 from utils.logging import log_error
+from mailtrap_client import get_mailtrap_client
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -33,22 +31,7 @@ SECRET = os.getenv("JWT_SECRET", "SECRET-CHANGE-THIS-IN-PRODUCTION")
 COOKIE_NAME = "begard_auth"
 COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN", "localhost")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000") # Default frontend URL for links
-
-# Email Configuration with Fallbacks (using Mailtrap sandbox defaults)
-conf = ConnectionConfig(
-    MAIL_USERNAME=os.getenv("MAIL_USERNAME", "200cbdd1a94c24"),
-    MAIL_PASSWORD=os.getenv("MAIL_PASSWORD", "f9464e47d39230"),
-    MAIL_FROM=os.getenv("MAIL_FROM", "begardtest@demomailtrap.co"),
-    MAIL_PORT=int(os.getenv("MAIL_PORT", "2525")),
-    MAIL_SERVER=os.getenv("MAIL_SERVER", "sandbox.smtp.mailtrap.io"),
-    MAIL_FROM_NAME=os.getenv("MAIL_FROM_NAME", "Begard API"),
-    MAIL_STARTTLS=(os.getenv("MAIL_STARTTLS", "True").lower() == 'true'),
-    MAIL_SSL_TLS=(os.getenv("MAIL_SSL_TLS", "False").lower() == 'true'),
-    USE_CREDENTIALS=True,
-    VALIDATE_CERTS=False,
-    TEMPLATE_FOLDER="templates/email"
-)
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 
 # Cookie Transport
 cookie_transport = CookieTransport(
@@ -122,21 +105,39 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         
         reset_url = f"{FRONTEND_URL}/reset-password?token={token}"
         
-        message = MessageSchema(
-            subject="Reset your password",
-            recipients=[user.email],
-            template_body={
-                "reset_url": reset_url,
-                "email": user.email,
-                "year": datetime.now().year
-            },
-            subtype=MessageType.html
-        )
+        template_data = {
+            "reset_url": reset_url,
+            "email": user.email,
+            "year": datetime.now().year
+        }
         
-        fm = FastMail(conf)
+        mailtrap_client = get_mailtrap_client()
         try:
-            await fm.send_message(message, template_name="password_reset.html")
-            logger.info(f"Password reset email sent to {user.email}")
+            success = await mailtrap_client.send_template_email(
+                to_email=user.email,
+                subject="Reset your password",
+                template_path="email/password_reset.html",
+                template_variables=template_data
+            )
+            
+            if success:
+                logger.info(f"Password reset email sent to {user.email}")
+            else:
+                error_message = f"Failed to send password reset email to {user.email}: Mailtrap API returned error"
+                logger.error(error_message)
+                # Also log to database for better tracking
+                try:
+                    await log_error(
+                        db=self.db_session,
+                        module="auth",
+                        function="on_after_forgot_password",
+                        message=error_message,
+                        level="ERROR",
+                        related_user_id=user.id
+                    )
+                except Exception as log_err:
+                    logger.error(f"Failed to log password reset email error to database: {str(log_err)}")
+                    
         except Exception as e:
             error_message = f"Failed to send password reset email to {user.email}: {str(e)}"
             logger.error(error_message)
@@ -178,21 +179,39 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         
         verify_url = f"{FRONTEND_URL}/verify-email?token={token}"
         
-        message = MessageSchema(
-            subject="Verify your email address",
-            recipients=[user.email],
-            template_body={
-                "verify_url": verify_url,
-                "email": user.email,
-                "year": datetime.now().year
-            },
-            subtype=MessageType.html
-        )
+        template_data = {
+            "verify_url": verify_url,
+            "email": user.email,
+            "year": datetime.now().year
+        }
         
-        fm = FastMail(conf)
+        mailtrap_client = get_mailtrap_client()
         try:
-            await fm.send_message(message, template_name="email_verification.html")
-            logger.info(f"Verification email sent to {user.email}")
+            success = await mailtrap_client.send_template_email(
+                to_email=user.email,
+                subject="Verify your email address",
+                template_path="email/email_verification.html",
+                template_variables=template_data
+            )
+            
+            if success:
+                logger.info(f"Verification email sent to {user.email}")
+            else:
+                error_message = f"Failed to send verification email to {user.email}: Mailtrap API returned error"
+                logger.error(error_message)
+                # Also log to database for better tracking
+                try:
+                    await log_error(
+                        db=self.db_session,
+                        module="auth",
+                        function="on_after_request_verify",
+                        message=error_message,
+                        level="ERROR",
+                        related_user_id=user.id
+                    )
+                except Exception as log_err:
+                    logger.error(f"Failed to log verification email error to database: {str(log_err)}")
+                    
         except Exception as e:
             error_message = f"Failed to send verification email to {user.email}: {str(e)}"
             logger.error(error_message)

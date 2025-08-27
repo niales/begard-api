@@ -9,9 +9,9 @@ fastapi-users[sqlalchemy]
 pydantic[email]
 httpx-oauth
 passlib[bcrypt]
-fastapi-mail
 stripe
 slowapi
 httpx
 python-jose
 Pillow
+jinja2

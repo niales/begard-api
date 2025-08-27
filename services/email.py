@@ -1,28 +1,35 @@
 from datetime import datetime
 from typing import List, Dict, Any, Optional
-from fastapi_mail import FastMail, MessageSchema, MessageType
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.future import select
+import os
 
-from auth import conf as email_conf, FRONTEND_URL
 from db import Order, User, OrderItem, Address
 from utils.logging import log_error
+from mailtrap_client import get_mailtrap_client
+
+# Frontend URL for email links
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 
 async def send_email_with_logging(
-    message: MessageSchema,
+    to_email: str,
+    subject: str,
     template_name: str,
+    template_data: Dict[str, Any],
     db: AsyncSession,
     email_type: str,
     user_id: Optional[int] = None,
     order_id: Optional[int] = None
 ) -> bool:
     """
-    Send an email with comprehensive error logging.
+    Send an email with comprehensive error logging using Mailtrap API.
     
     Args:
-        message: The email message to send
+        to_email: Recipient email address
+        subject: Email subject
         template_name: Template file name
+        template_data: Data to populate the template
         db: Database session for logging
         email_type: Type of email (e.g., "order_confirmation", "password_reset", "verification")
         user_id: Related user ID for logging
@@ -31,13 +38,43 @@ async def send_email_with_logging(
     Returns:
         bool: True if email was sent successfully, False otherwise
     """
-    fm = FastMail(email_conf)
+    mailtrap_client = get_mailtrap_client()
+    template_path = f"email/{template_name}"  # Relative to templates/ directory
+    
     try:
-        await fm.send_message(message, template_name=template_name)
-        print(f"Successfully sent {email_type} email to {message.recipients[0] if message.recipients else 'unknown'}")
-        return True
+        success = await mailtrap_client.send_template_email(
+            to_email=to_email,
+            subject=subject,
+            template_path=template_path,
+            template_variables=template_data
+        )
+        
+        if success:
+            print(f"Successfully sent {email_type} email to {to_email}")
+            return True
+        else:
+            error_message = f"Failed to send {email_type} email to {to_email}: Mailtrap API returned error"
+            print(error_message)
+            
+            # Log to database for proper error tracking
+            try:
+                await log_error(
+                    db=db,
+                    module="services.email",
+                    function="send_email_with_logging",
+                    message=error_message,
+                    level="ERROR",
+                    related_order_id=order_id,
+                    related_user_id=user_id
+                )
+            except Exception as log_err:
+                print(f"Failed to log email error to database: {str(log_err)}")
+                print(f"Original email error: {error_message}")
+            
+            return False
+            
     except Exception as e:
-        error_message = f"Failed to send {email_type} email to {message.recipients[0] if message.recipients else 'unknown'}: {str(e)}"
+        error_message = f"Failed to send {email_type} email to {to_email}: {str(e)}"
         print(error_message)
         
         # Log to database for proper error tracking
@@ -170,18 +207,12 @@ async def send_order_confirmation_email(order_id: int, db: AsyncSession) -> None
         **shipping_data
     }
     
-    # Create and send the email
-    message = MessageSchema(
-        subject=f"Order Confirmation #{order.id}",
-        recipients=[order.user.email],
-        template_body=template_data,
-        subtype=MessageType.html
-    )
-    
     # Send email using centralized function with logging
     await send_email_with_logging(
-        message=message,
+        to_email=order.user.email,
+        subject=f"Order Confirmation #{order.id}",
         template_name="order_confirmation_email.html",
+        template_data=template_data,
         db=db,
         email_type="order_confirmation",
         user_id=order.user.id,
