@@ -578,7 +578,18 @@ async def create_order(
             )
             # We'll continue without a payment intent if there's an error
             
-        return OrderRead.from_orm(db_order)
+        # Reload the order with all relationships for proper serialization
+        await db.refresh(db_order)
+        stmt = select(Order).options(
+            selectinload(Order.items),
+            selectinload(Order.address),
+            selectinload(Order.status_history),
+            selectinload(Order.shipments).selectinload(OrderShipment.items)
+        ).where(Order.id == db_order.id)
+        result = await db.execute(stmt)
+        order_with_relationships = result.scalars().first()
+        
+        return OrderRead.from_orm(order_with_relationships)
     except Exception as e:
         await db.rollback()
         await log_error(
@@ -1198,7 +1209,18 @@ async def update_order(
             )
             # We'll continue without a payment intent if there's an error
     
-    return OrderRead.from_orm(order)
+    # Reload the order with all relationships for proper serialization
+    await db.refresh(order)
+    stmt = select(Order).options(
+        selectinload(Order.items),
+        selectinload(Order.address),
+        selectinload(Order.status_history),
+        selectinload(Order.shipments).selectinload(OrderShipment.items)
+    ).where(Order.id == order.id)
+    result = await db.execute(stmt)
+    order_with_relationships = result.scalars().first()
+    
+    return OrderRead.from_orm(order_with_relationships)
 
 @router.get("/admin/all", response_model=List[OrderRead])
 async def get_all_orders(
@@ -1252,7 +1274,8 @@ async def admin_update_order(
     stmt = select(Order).options(
         selectinload(Order.items),
         selectinload(Order.address),
-        selectinload(Order.status_history)
+        selectinload(Order.status_history),
+        selectinload(Order.shipments).selectinload(OrderShipment.items)
     ).where(Order.id == order_id)
     result = await db.execute(stmt)
     order = result.scalars().first()
@@ -1873,7 +1896,8 @@ async def cancel_order(
             selectinload(Order.items),
             selectinload(Order.address),
             selectinload(Order.user),
-            selectinload(Order.status_history)
+            selectinload(Order.status_history),
+            selectinload(Order.shipments).selectinload(OrderShipment.items)
         ).where(Order.id == order.id)
         result = await db.execute(stmt)
         order = result.scalars().first()
@@ -1936,7 +1960,8 @@ async def cancel_order(
             selectinload(Order.items),
             selectinload(Order.address),
             selectinload(Order.user),
-            selectinload(Order.status_history)
+            selectinload(Order.status_history),
+            selectinload(Order.shipments).selectinload(OrderShipment.items)
         ).where(Order.id == order.id)
         result = await db.execute(stmt)
         order = result.scalars().first()
@@ -2021,7 +2046,8 @@ async def admin_cancel_order(
             selectinload(Order.items),
             selectinload(Order.address),
             selectinload(Order.user),
-            selectinload(Order.status_history)
+            selectinload(Order.status_history),
+            selectinload(Order.shipments).selectinload(OrderShipment.items)
         ).where(Order.id == order.id)
         result = await db.execute(stmt)
         order = result.scalars().first()
@@ -2084,7 +2110,8 @@ async def admin_cancel_order(
             selectinload(Order.items),
             selectinload(Order.address),
             selectinload(Order.user),
-            selectinload(Order.status_history)
+            selectinload(Order.status_history),
+            selectinload(Order.shipments).selectinload(OrderShipment.items)
         ).where(Order.id == order.id)
         result = await db.execute(stmt)
         order = result.scalars().first()
