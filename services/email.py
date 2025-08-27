@@ -7,6 +7,57 @@ from sqlalchemy.future import select
 
 from auth import conf as email_conf, FRONTEND_URL
 from db import Order, User, OrderItem, Address
+from utils.logging import log_error
+
+async def send_email_with_logging(
+    message: MessageSchema,
+    template_name: str,
+    db: AsyncSession,
+    email_type: str,
+    user_id: Optional[int] = None,
+    order_id: Optional[int] = None
+) -> bool:
+    """
+    Send an email with comprehensive error logging.
+    
+    Args:
+        message: The email message to send
+        template_name: Template file name
+        db: Database session for logging
+        email_type: Type of email (e.g., "order_confirmation", "password_reset", "verification")
+        user_id: Related user ID for logging
+        order_id: Related order ID for logging
+    
+    Returns:
+        bool: True if email was sent successfully, False otherwise
+    """
+    fm = FastMail(email_conf)
+    try:
+        await fm.send_message(message, template_name=template_name)
+        print(f"Successfully sent {email_type} email to {message.recipients[0] if message.recipients else 'unknown'}")
+        return True
+    except Exception as e:
+        error_message = f"Failed to send {email_type} email to {message.recipients[0] if message.recipients else 'unknown'}: {str(e)}"
+        print(error_message)
+        
+        # Log to database for proper error tracking
+        try:
+            await log_error(
+                db=db,
+                module="services.email",
+                function="send_email_with_logging",
+                message=error_message,
+                level="ERROR",
+                exception=e,
+                related_order_id=order_id,
+                related_user_id=user_id
+            )
+        except Exception as log_err:
+            # If logging fails, at least print to console
+            print(f"Failed to log email error to database: {str(log_err)}")
+            print(f"Original email error: {error_message}")
+        
+        return False
 
 async def send_order_confirmation_email(order_id: int, db: AsyncSession) -> None:
     """
@@ -21,7 +72,53 @@ async def send_order_confirmation_email(order_id: int, db: AsyncSession) -> None
     result = await db.execute(stmt)
     order = result.scalars().first()
     
-    if not order or not order.user:
+    if not order:
+        error_message = f"Order {order_id} not found when attempting to send confirmation email"
+        print(error_message)
+        try:
+            await log_error(
+                db=db,
+                module="services.email",
+                function="send_order_confirmation_email",
+                message=error_message,
+                level="WARNING",
+                related_order_id=order_id
+            )
+        except Exception as log_err:
+            print(f"Failed to log error to database: {str(log_err)}")
+        return
+    
+    if not order.user:
+        error_message = f"Order {order_id} has no associated user when attempting to send confirmation email"
+        print(error_message)
+        try:
+            await log_error(
+                db=db,
+                module="services.email",
+                function="send_order_confirmation_email",
+                message=error_message,
+                level="WARNING",
+                related_order_id=order_id
+            )
+        except Exception as log_err:
+            print(f"Failed to log error to database: {str(log_err)}")
+        return
+    
+    if not order.user.email:
+        error_message = f"Order {order_id} user {order.user.id} has no email address when attempting to send confirmation email"
+        print(error_message)
+        try:
+            await log_error(
+                db=db,
+                module="services.email",
+                function="send_order_confirmation_email",
+                message=error_message,
+                level="WARNING",
+                related_order_id=order_id,
+                related_user_id=order.user.id
+            )
+        except Exception as log_err:
+            print(f"Failed to log error to database: {str(log_err)}")
         return
     
     # Format order items for the template
@@ -81,9 +178,12 @@ async def send_order_confirmation_email(order_id: int, db: AsyncSession) -> None
         subtype=MessageType.html
     )
     
-    fm = FastMail(email_conf)
-    try:
-        await fm.send_message(message, template_name="order_confirmation_email.html")
-    except Exception as e:
-        # Log the error but don't raise it - we don't want to block order processing
-        print(f"Failed to send order confirmation email for order {order.id}: {str(e)}")
+    # Send email using centralized function with logging
+    await send_email_with_logging(
+        message=message,
+        template_name="order_confirmation_email.html",
+        db=db,
+        email_type="order_confirmation",
+        user_id=order.user.id,
+        order_id=order.id
+    )

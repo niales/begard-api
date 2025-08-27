@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from fastapi_mail import ConnectionConfig, FastMail, MessageSchema, MessageType
 
 from db import User, get_user_db, get_access_token_db, AccessToken
+from utils.logging import log_error
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -87,6 +88,11 @@ cookie_auth_backend = AuthenticationBackend(
 class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
     reset_password_token_secret = SECRET
     verification_token_secret = SECRET
+    
+    def __init__(self, user_db: SQLAlchemyUserDatabase):
+        super().__init__(user_db)
+        # Access the session from the user_db
+        self.db_session = user_db.session
 
     async def on_after_register(self, user: User, request: Optional[Request] = None):
         logger.info(f"User {user.id} has registered. Requesting verification.")
@@ -96,6 +102,24 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         self, user: User, token: str, request: Optional[Request] = None
     ):
         logger.info(f"User {user.id} has forgotten their password. Sending reset email.")
+        
+        # Validate user has email address
+        if not user.email:
+            error_message = f"User {user.id} has no email address for password reset"
+            logger.error(error_message)
+            try:
+                await log_error(
+                    db=self.db_session,
+                    module="auth",
+                    function="on_after_forgot_password",
+                    message=error_message,
+                    level="WARNING",
+                    related_user_id=user.id
+                )
+            except Exception as log_err:
+                logger.error(f"Failed to log password reset validation error to database: {str(log_err)}")
+            return
+        
         reset_url = f"{FRONTEND_URL}/reset-password?token={token}"
         
         message = MessageSchema(
@@ -114,12 +138,44 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
             await fm.send_message(message, template_name="password_reset.html")
             logger.info(f"Password reset email sent to {user.email}")
         except Exception as e:
-            logger.error(f"Failed to send password reset email to {user.email}: {str(e)}")
+            error_message = f"Failed to send password reset email to {user.email}: {str(e)}"
+            logger.error(error_message)
+            # Also log to database for better tracking
+            try:
+                await log_error(
+                    db=self.db_session,
+                    module="auth",
+                    function="on_after_forgot_password",
+                    message=error_message,
+                    level="ERROR",
+                    exception=e,
+                    related_user_id=user.id
+                )
+            except Exception as log_err:
+                logger.error(f"Failed to log password reset email error to database: {str(log_err)}")
 
     async def on_after_request_verify(
         self, user: User, token: str, request: Optional[Request] = None
     ):
         logger.info(f"Verification requested for user {user.id}. Sending verification email.")
+        
+        # Validate user has email address
+        if not user.email:
+            error_message = f"User {user.id} has no email address for email verification"
+            logger.error(error_message)
+            try:
+                await log_error(
+                    db=self.db_session,
+                    module="auth",
+                    function="on_after_request_verify",
+                    message=error_message,
+                    level="WARNING",
+                    related_user_id=user.id
+                )
+            except Exception as log_err:
+                logger.error(f"Failed to log verification validation error to database: {str(log_err)}")
+            return
+        
         verify_url = f"{FRONTEND_URL}/verify-email?token={token}"
         
         message = MessageSchema(
@@ -138,7 +194,21 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
             await fm.send_message(message, template_name="email_verification.html")
             logger.info(f"Verification email sent to {user.email}")
         except Exception as e:
-            logger.error(f"Failed to send verification email to {user.email}: {str(e)}")
+            error_message = f"Failed to send verification email to {user.email}: {str(e)}"
+            logger.error(error_message)
+            # Also log to database for better tracking
+            try:
+                await log_error(
+                    db=self.db_session,
+                    module="auth",
+                    function="on_after_request_verify",
+                    message=error_message,
+                    level="ERROR",
+                    exception=e,
+                    related_user_id=user.id
+                )
+            except Exception as log_err:
+                logger.error(f"Failed to log verification email error to database: {str(log_err)}")
     
     async def create(self, user_create, safe=False, request=None):
         """
