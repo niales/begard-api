@@ -59,6 +59,17 @@ _products_list_cache = {
 
 _product_detail_cache = {}  # product_id -> (data, timestamp)
 
+# Cache TTL in minutes
+CACHE_TTL_MINUTES = 20
+
+def is_cache_valid(timestamp):
+    """Check if cache timestamp is within TTL"""
+    if timestamp is None:
+        return False
+    now = datetime.now(timezone.utc)
+    cache_time = timestamp
+    return (now - cache_time).total_seconds() < (CACHE_TTL_MINUTES * 60)
+
 app = FastAPI()
 
 # Rate limiting setup
@@ -194,13 +205,25 @@ async def get_products(
     """Get products from specified source with optional filtering"""
     if source == ProductSource.PRINTFUL:
         try:
-            # Get from Printful
-            store = await printful_client.get_printful_store_async(db)
-            printful_data = await printful_client.fetch_printful_products_async(store, db)
-            products = printful_client.convert_printful_products_to_models(printful_data)
-            
-            # Apply database enrichments
-            products = await enrich_products_from_db_async(products, db)
+            # Check cache first
+            if (is_cache_valid(_products_list_cache['timestamp']) and 
+                _products_list_cache['data'] is not None):
+                logger.info("Using cached products data")
+                products = _products_list_cache['data']
+            else:
+                logger.info("Fetching fresh products data from Printful")
+                # Get from Printful
+                store = await printful_client.get_printful_store_async(db)
+                printful_data = await printful_client.fetch_printful_products_async(store, db)
+                products = printful_client.convert_printful_products_to_models(printful_data)
+                
+                # Apply database enrichments
+                products = await enrich_products_from_db_async(products, db)
+                
+                # Cache the enriched products
+                _products_list_cache['data'] = products
+                _products_list_cache['timestamp'] = datetime.now(timezone.utc)
+                logger.info(f"Cached {len(products)} products for {CACHE_TTL_MINUTES} minutes")
             
             # Filter products based on parameters
             filtered_products = []
@@ -250,8 +273,18 @@ async def get_product_detail(
     """Get detailed product information by ID"""
     if source == ProductSource.PRINTFUL:
         try:
+            product_id_int = int(product_id)
+            
+            # Check cache first
+            if (product_id_int in _product_detail_cache and 
+                is_cache_valid(_product_detail_cache[product_id_int]['timestamp'])):
+                logger.info(f"Using cached product detail for ID {product_id}")
+                return _product_detail_cache[product_id_int]['data']
+            
+            logger.info(f"Fetching fresh product detail for ID {product_id} from Printful")
+            
             store = await printful_client.get_printful_store_async(db)
-            product_data = await printful_client.fetch_printful_product_detail_async(int(product_id), store, db)
+            product_data = await printful_client.fetch_printful_product_detail_async(product_id_int, store, db)
             product_detail = printful_client.convert_printful_product_detail_to_model(product_data)
             
             # Apply database enrichments for product-level fields
@@ -292,6 +325,13 @@ async def get_product_detail(
                 for i, sync_variant in enumerate(product_detail.sync_variants):
                     if i < len(enriched_variants):
                         sync_variant.begard_approved = enriched_variants[i].begard_approved
+            
+            # Cache the enriched product detail
+            _product_detail_cache[product_id_int] = {
+                'data': product_detail,
+                'timestamp': datetime.now(timezone.utc)
+            }
+            logger.info(f"Cached product detail for ID {product_id} for {CACHE_TTL_MINUTES} minutes")
             
             return product_detail
         except ValueError as e:
