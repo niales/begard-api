@@ -130,6 +130,15 @@ async def get_shipping_rates(
     except Exception as e:
         # Check if error is related to invalid variant IDs
         error_message = str(e).lower()
+        await log_error(
+            db=db,
+            module="orders",
+            function="get_shipping_rates",
+            message=f"Failed to calculate shipping rates: {str(e)}",
+            level="ERROR" if "invalid variant id" not in error_message else "WARNING",
+            exception=e,
+            related_user_id=user.id
+        )
         if "invalid variant id" in error_message or "variant" in error_message:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -296,7 +305,16 @@ async def create_order(
         total_amount += tax_amount
     except Exception as e:
         # Log the error but proceed with order creation
-        print(f"Error calculating taxes: {str(e)}")
+        await log_error(
+            db=db,
+            module="orders",
+            function="create_order",
+            message=f"Error calculating taxes: {str(e)}",
+            level="ERROR",
+            exception=e,
+            related_user_id=user.id,
+            related_order_id=db_order.id
+        )
         # We'll continue without taxes if there's an error
     
     # Prepare items for shipping calculation

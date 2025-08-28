@@ -41,6 +41,7 @@ from variant_admin import router as variant_admin_router
 from auth import fastapi_users, jwt_auth_backend, cookie_auth_backend
 from schemas.users import UserCreate, UserRead, UserUpdate, UserRegisterResponse, UserRegister
 from fastapi_users.schemas import model_validate
+from utils.logging import log_error
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -226,6 +227,14 @@ async def get_products(
                 offset=offset
             )
         except Exception as e:
+            await log_error(
+                db=db,
+                module="main",
+                function="get_products",
+                message=f"Error fetching products: {str(e)}",
+                level="ERROR",
+                exception=e
+            )
             raise HTTPException(status_code=500, detail=f"Error fetching products: {str(e)}")
     
     raise HTTPException(status_code=400, detail="Unsupported product source")
@@ -286,8 +295,24 @@ async def get_product_detail(
             
             return product_detail
         except ValueError as e:
+            await log_error(
+                db=db,
+                module="main",
+                function="get_product_detail",
+                message=f"Product not found: {str(e)}",
+                level="WARNING",
+                exception=e
+            )
             raise HTTPException(status_code=404, detail=str(e))
         except Exception as e:
+            await log_error(
+                db=db,
+                module="main",
+                function="get_product_detail",
+                message=f"Error fetching product detail: {str(e)}",
+                level="ERROR",
+                exception=e
+            )
             raise HTTPException(status_code=500, detail=f"Error fetching product detail: {str(e)}")
     
     raise HTTPException(status_code=400, detail="Unsupported product source")

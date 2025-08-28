@@ -244,13 +244,66 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
             #         detail="Username already exists. Please choose a different username.",
             #     )
             if "ix_users_email" in error_message:
+                # Log the duplicate email attempt
+                try:
+                    # Get the database session from the user database
+                    from db import async_session_maker
+                    async with async_session_maker() as db:
+                        from utils.logging import log_error
+                        await log_error(
+                            db=db,
+                            module="auth",
+                            function="create",
+                            message=f"User registration attempted with existing email: {user_create.email}",
+                            level="WARNING",
+                            exception=e
+                        )
+                except Exception as log_err:
+                    # If logging fails, at least print to console
+                    logger.error(f"Failed to log duplicate email registration: {str(log_err)}")
+                
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Email already registered. Please use a different email address.",
                 )
             else:
+                # Log the unexpected integrity error
+                try:
+                    from db import async_session_maker
+                    async with async_session_maker() as db:
+                        from utils.logging import log_error
+                        await log_error(
+                            db=db,
+                            module="auth",
+                            function="create",
+                            message=f"Unexpected database integrity error during user creation: {error_message}",
+                            level="ERROR",
+                            exception=e
+                        )
+                except Exception as log_err:
+                    logger.error(f"Failed to log user creation error: {str(log_err)}")
+                
                 # Re-raise the original exception for other integrity errors
                 raise
+        except Exception as e:
+            # Log any other unexpected errors during user creation
+            try:
+                from db import async_session_maker
+                async with async_session_maker() as db:
+                    from utils.logging import log_error
+                    await log_error(
+                        db=db,
+                        module="auth",
+                        function="create",
+                        message=f"Unexpected error during user creation: {str(e)}",
+                        level="ERROR",
+                        exception=e
+                    )
+            except Exception as log_err:
+                logger.error(f"Failed to log user creation error: {str(log_err)}")
+            
+            # Re-raise the original exception
+            raise
 
 # User manager dependency
 async def get_user_manager(user_db: SQLAlchemyUserDatabase = Depends(get_user_db)):
