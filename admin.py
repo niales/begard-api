@@ -81,6 +81,30 @@ class WebhookStatsResponse(BaseModel):
     error_count: int
     recent_activity: List[WebhookLogResponse]
 
+# Error log management models
+class ErrorLogResponse(BaseModel):
+    id: int
+    timestamp: datetime
+    module: str
+    function: str
+    level: str
+    message: str
+    stack_trace: Optional[str] = None
+    related_order_id: Optional[int] = None
+    related_user_id: Optional[int] = None
+
+class ErrorLogListResponse(BaseModel):
+    errors: List[ErrorLogResponse]
+    total: int
+    limit: int
+    offset: int
+
+class ErrorLogStatsResponse(BaseModel):
+    total_errors: int
+    errors_by_level: Dict[str, int]
+    errors_by_module: Dict[str, int]
+    recent_activity: List[ErrorLogResponse]
+
 @router.put("/admin/enrich-product", response_model=dict)
 async def enrich_product(
     enrichment: ProductEnrichment, 
@@ -723,4 +747,196 @@ async def cleanup_old_webhooks(
         "deleted_count": deleted_count,
         "cutoff_date": cutoff_date.isoformat(),
         "message": f"Successfully deleted {deleted_count} webhook logs older than {days} days"
-    } 
+    }
+
+# Error Log Management Routes
+
+@router.get("/admin/errors", response_model=ErrorLogListResponse)
+async def get_error_logs(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser),
+    level: Optional[str] = Query(None, description="Filter by log level (e.g., 'ERROR', 'WARNING', 'INFO')"),
+    module: Optional[str] = Query(None, description="Filter by module name"),
+    function: Optional[str] = Query(None, description="Filter by function name"),
+    with_stack_trace: Optional[bool] = Query(None, description="Filter logs that have stack traces"),
+    related_order_id: Optional[int] = Query(None, description="Filter by related order ID"),
+    related_user_id: Optional[int] = Query(None, description="Filter by related user ID"),
+    hours: Optional[int] = Query(168, description="Show errors from last X hours (default: 168 - 1 week)"),
+    limit: int = Query(50, le=500, description="Number of results to return"),
+    offset: int = Query(0, description="Number of results to skip")
+):
+    """Get error logs with optional filtering. Admin only."""
+    
+    # Build query conditions
+    conditions = []
+    
+    # Time filter - default to last 24 hours
+    if hours:
+        since = datetime.utcnow() - timedelta(hours=hours)
+        conditions.append(ErrorLog.timestamp >= since)
+    
+    # Level filter
+    if level:
+        conditions.append(ErrorLog.level == level.upper())
+    
+    # Module filter
+    if module:
+        conditions.append(ErrorLog.module == module)
+    
+    # Function filter
+    if function:
+        conditions.append(ErrorLog.function == function)
+    
+    # Stack trace filter
+    if with_stack_trace is not None:
+        if with_stack_trace:
+            conditions.append(ErrorLog.stack_trace.isnot(None))
+        else:
+            conditions.append(ErrorLog.stack_trace.is_(None))
+    
+    # Related order filter
+    if related_order_id:
+        conditions.append(ErrorLog.related_order_id == related_order_id)
+    
+    # Related user filter
+    if related_user_id:
+        conditions.append(ErrorLog.related_user_id == related_user_id)
+    
+    # Build the query
+    if conditions:
+        query = select(ErrorLog).where(and_(*conditions))
+        count_query = select(ErrorLog).where(and_(*conditions))
+    else:
+        query = select(ErrorLog)
+        count_query = select(ErrorLog)
+    
+    # Get total count
+    from sqlalchemy import func
+    count_result = await db.execute(select(func.count()).select_from(count_query.subquery()))
+    total = count_result.scalar()
+    
+    # Apply ordering, limit and offset
+    query = query.order_by(desc(ErrorLog.timestamp)).limit(limit).offset(offset)
+    
+    # Execute the query
+    result = await db.execute(query)
+    errors = result.scalars().all()
+    
+    # Convert to response models
+    error_responses = []
+    for error in errors:
+        error_responses.append(ErrorLogResponse(
+            id=error.id,
+            timestamp=error.timestamp,
+            module=error.module,
+            function=error.function,
+            level=error.level,
+            message=error.message,
+            stack_trace=error.stack_trace,
+            related_order_id=error.related_order_id,
+            related_user_id=error.related_user_id
+        ))
+    
+    return ErrorLogListResponse(
+        errors=error_responses,
+        total=total,
+        limit=limit,
+        offset=offset
+    )
+
+@router.get("/admin/errors/stats", response_model=ErrorLogStatsResponse)
+async def get_error_stats(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser),
+    hours: Optional[int] = Query(168, description="Statistics for last X hours (default: 168 - 1 week)")
+):
+    """Get error log statistics and recent activity. Admin only."""
+    
+    from sqlalchemy import func
+    
+    # Time filter
+    since = datetime.utcnow() - timedelta(hours=hours)
+    time_condition = ErrorLog.timestamp >= since
+    
+    # Get total errors in time period
+    total_result = await db.execute(
+        select(func.count()).select_from(ErrorLog).where(time_condition)
+    )
+    total_errors = total_result.scalar()
+    
+    # Get errors by level
+    level_result = await db.execute(
+        select(ErrorLog.level, func.count(ErrorLog.id))
+        .where(time_condition)
+        .group_by(ErrorLog.level)
+        .order_by(func.count(ErrorLog.id).desc())
+    )
+    errors_by_level = dict(level_result.fetchall())
+    
+    # Get errors by module
+    module_result = await db.execute(
+        select(ErrorLog.module, func.count(ErrorLog.id))
+        .where(time_condition)
+        .group_by(ErrorLog.module)
+        .order_by(func.count(ErrorLog.id).desc())
+        .limit(20)  # Top 20 modules
+    )
+    errors_by_module = dict(module_result.fetchall())
+    
+    # Get recent activity (last 10 errors)
+    recent_result = await db.execute(
+        select(ErrorLog)
+        .where(time_condition)
+        .order_by(desc(ErrorLog.timestamp))
+        .limit(10)
+    )
+    recent_errors = recent_result.scalars().all()
+    
+    # Convert recent errors to response models
+    recent_activity = []
+    for error in recent_errors:
+        recent_activity.append(ErrorLogResponse(
+            id=error.id,
+            timestamp=error.timestamp,
+            module=error.module,
+            function=error.function,
+            level=error.level,
+            message=error.message,
+            stack_trace=error.stack_trace,
+            related_order_id=error.related_order_id,
+            related_user_id=error.related_user_id
+        ))
+    
+    return ErrorLogStatsResponse(
+        total_errors=total_errors,
+        errors_by_level=errors_by_level,
+        errors_by_module=errors_by_module,
+        recent_activity=recent_activity
+    )
+
+@router.get("/admin/errors/{error_id}", response_model=ErrorLogResponse)
+async def get_error_log(
+    error_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(current_superuser)
+):
+    """Get a specific error log by ID. Admin only."""
+    
+    stmt = select(ErrorLog).where(ErrorLog.id == error_id)
+    result = await db.execute(stmt)
+    error = result.scalar_one_or_none()
+    
+    if not error:
+        raise HTTPException(status_code=404, detail=f"Error log with ID {error_id} not found")
+    
+    return ErrorLogResponse(
+        id=error.id,
+        timestamp=error.timestamp,
+        module=error.module,
+        function=error.function,
+        level=error.level,
+        message=error.message,
+        stack_trace=error.stack_trace,
+        related_order_id=error.related_order_id,
+        related_user_id=error.related_user_id
+    ) 
