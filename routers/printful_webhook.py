@@ -584,7 +584,7 @@ async def handle_shipment_sent(data: Dict[str, Any], db: AsyncSession):
             if not printful_shipment_id:
                 continue
             # Find existing
-            stmt_ship = select(OrderShipment).where(
+            stmt_ship = select(OrderShipment).options(selectinload(OrderShipment.items)).where(
                 and_(OrderShipment.order_id == order.id, OrderShipment.printful_shipment_id == printful_shipment_id)
             )
             result_ship = await db.execute(stmt_ship)
@@ -972,7 +972,7 @@ async def handle_order_updated(data: Dict[str, Any], db: AsyncSession):
             if not printful_shipment_id:
                 continue
             # Find existing shipment
-            stmt_ship = select(OrderShipment).where(
+            stmt_ship = select(OrderShipment).options(selectinload(OrderShipment.items)).where(
                 and_(OrderShipment.order_id == order.id, OrderShipment.printful_shipment_id == printful_shipment_id)
             )
             result_ship = await db.execute(stmt_ship)
