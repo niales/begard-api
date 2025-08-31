@@ -198,7 +198,7 @@ async def get_products(
     for_sale: Optional[bool] = None,
     audience: Optional[str] = None,
     category: Optional[str] = None,
-    limit: int = 50,
+    limit: int = 1000,
     offset: int = 0,
     db: AsyncSession = Depends(get_db)
 ):
