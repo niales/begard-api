@@ -222,8 +222,10 @@ class OrderRead(OrderBase):
     shipping_cost: Optional[int] = None
     tax_amount: int = 0
     tax_details: Optional[Dict[str, Any]] = None
+    tax_jurisdiction: Optional[str] = None  # Tax jurisdiction (state) for easy access
     created_at: datetime
     items: List[OrderItemRead]
+    address: Optional[AddressRead] = None  # Full address if needed
     status_history: Optional[List[OrderStatusHistoryRead]] = None
     shipments: Optional[List[OrderShipmentRead]] = None
     

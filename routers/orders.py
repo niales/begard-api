@@ -61,6 +61,13 @@ from utils.logging import log_error, log_order_status_change
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
+def _order_to_order_read(order: Order) -> OrderRead:
+    """Convert Order model to OrderRead schema with tax_jurisdiction populated"""
+    order_dict = OrderRead.from_orm(order).model_dump()
+    if order.address:
+        order_dict['tax_jurisdiction'] = order.address.state
+    return OrderRead(**order_dict)
+
 # New endpoint for shipping rates
 @router.post("/shipping-rates", response_model=List[ShippingOption])
 async def get_shipping_rates(
@@ -583,7 +590,7 @@ async def create_order(
             result = await db.execute(stmt)
             db_order = result.scalars().first()
 
-            return OrderRead.from_orm(db_order)
+            return _order_to_order_read(db_order)
         except Exception as e:
             await log_error(
                 db=db,
@@ -607,7 +614,7 @@ async def create_order(
         result = await db.execute(stmt)
         order_with_relationships = result.scalars().first()
         
-        return OrderRead.from_orm(order_with_relationships)
+        return _order_to_order_read(order_with_relationships)
     except Exception as e:
         await db.rollback()
         await log_error(
@@ -636,7 +643,7 @@ async def get_user_orders(
     ).where(Order.user_id == user.id)
     result = await db.execute(stmt)
     orders = result.scalars().all()
-    return [OrderRead.from_orm(order) for order in orders]
+    return [_order_to_order_read(order) for order in orders]
 
 @router.get("/{order_id}", response_model=OrderRead)
 async def get_order(
@@ -664,7 +671,7 @@ async def get_order(
             detail="Order not found"
         )
     
-    return OrderRead.from_orm(order)
+    return _order_to_order_read(order)
 
 @router.get("/{order_id}/status-history", response_model=List[OrderStatusHistoryRead])
 async def get_order_status_history(
@@ -1137,7 +1144,7 @@ async def update_order(
                         related_order_id=order.id
                     )
                     # Continue without creating a payment intent
-                    return OrderRead.from_orm(order)
+                    return _order_to_order_read(order)
             
             # Prepare metadata for the payment intent
             metadata = {
@@ -1214,7 +1221,7 @@ async def update_order(
             result = await db.execute(stmt)
             order = result.scalars().first()
 
-            return OrderRead.from_orm(order)
+            return _order_to_order_read(order)
         except Exception as e:
             await log_error(
                 db=db,
@@ -1254,7 +1261,9 @@ async def get_all_orders(
     )
     result = await db.execute(stmt)
     orders = result.scalars().all()
-    return [OrderRead.from_orm(order) for order in orders]
+    
+    # Convert orders to OrderRead objects with tax_jurisdiction populated
+    return [_order_to_order_read(order) for order in orders]
 
 @router.get("/admin/{order_id}", response_model=OrderRead)
 async def admin_get_order(
@@ -1279,7 +1288,7 @@ async def admin_get_order(
             detail="Order not found"
         )
     
-    return OrderRead.from_orm(order)
+    return _order_to_order_read(order)
 
 @router.put("/admin/{order_id}", response_model=OrderRead)
 async def admin_update_order(
@@ -1732,7 +1741,7 @@ async def admin_update_order(
                         related_order_id=order.id
                     )
                     # Continue without creating a payment intent
-                    return OrderRead.from_orm(order)
+                    return _order_to_order_read(order)
             
             # Prepare metadata for the payment intent
             metadata = {
@@ -1793,7 +1802,7 @@ async def admin_update_order(
             result = await db.execute(stmt)
             order = result.scalars().first()
 
-            return OrderRead.from_orm(order)
+            return _order_to_order_read(order)
         except Exception as e:
             await log_error(
                 db=db,
@@ -1806,7 +1815,7 @@ async def admin_update_order(
             )
             # We'll continue without a payment intent if there's an error
     
-    return OrderRead.from_orm(order)
+    return _order_to_order_read(order)
 
 @router.delete("/{order_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_order(
@@ -1920,7 +1929,7 @@ async def cancel_order(
         result = await db.execute(stmt)
         order = result.scalars().first()
 
-        return OrderRead.from_orm(order)
+        return _order_to_order_read(order)
     # Check if the order is in a cancellable state
     if order.fulfillment_status in ["fulfilled", "shipped", "canceled", "returned"]:
         raise HTTPException(
@@ -1984,7 +1993,7 @@ async def cancel_order(
         result = await db.execute(stmt)
         order = result.scalars().first()
 
-        return OrderRead.from_orm(order)
+        return _order_to_order_read(order)
     except Exception as e:
         # Provide detailed error message
         error_message = str(e)
@@ -2070,7 +2079,7 @@ async def admin_cancel_order(
         result = await db.execute(stmt)
         order = result.scalars().first()
 
-        return OrderRead.from_orm(order)
+        return _order_to_order_read(order)
     # Check if the order is in a cancellable state
     if order.fulfillment_status in ["fulfilled", "shipped", "canceled", "returned"]:
         raise HTTPException(
@@ -2134,7 +2143,7 @@ async def admin_cancel_order(
         result = await db.execute(stmt)
         order = result.scalars().first()
 
-        return OrderRead.from_orm(order)
+        return _order_to_order_read(order)
     except Exception as e:
         # Provide detailed error message
         error_message = str(e)
