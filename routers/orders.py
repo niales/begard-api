@@ -51,7 +51,7 @@ import os
 from pydantic import BaseModel
 from sqlalchemy.orm import selectinload
 
-from db import get_db, User, Order, OrderItem, Address, OrderShipment, OrderShipmentItem
+from db import get_db, User, Order, OrderItem, Address, OrderShipment, OrderShipmentItem, EnrichedProduct
 from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption, OrderStatusHistoryRead
 from auth import current_active_user, current_superuser, current_verified_user
 import printful_client
@@ -60,6 +60,62 @@ import stripe_client
 from utils.logging import log_error, log_order_status_change
 
 router = APIRouter(prefix="/orders", tags=["orders"])
+
+# Cache for product data during order processing to reduce API calls
+_order_product_cache = {}  # product_id -> (data, timestamp)
+
+def is_cache_valid(timestamp, ttl_minutes=20):
+    """Check if cache timestamp is within TTL"""
+    if timestamp is None:
+        return False
+    now = datetime.datetime.now()
+    cache_time = timestamp
+    return (now - cache_time).total_seconds() < (ttl_minutes * 60)
+
+async def get_product_data_for_order(product_id: int, variant_id: str, store, db: AsyncSession):
+    """Get minimal product data needed for order verification without API calls when possible"""
+    # First, try to get data from the main cache (shared with the main.py endpoint)
+    # Import the cache from main.py if it exists
+    try:
+        import main
+        if (product_id in main._product_detail_cache and 
+            is_cache_valid(main._product_detail_cache[product_id]['timestamp'])):
+            cached_detail = main._product_detail_cache[product_id]['data']
+            # Convert back to raw format for compatibility
+            return {
+                'sync_product': {
+                    'name': cached_detail.sync_product.name if cached_detail.sync_product else "Unknown Product",
+                    'thumbnail_url': cached_detail.sync_product.thumbnail_url if cached_detail.sync_product else ""
+                },
+                'sync_variants': [
+                    {
+                        'id': var.id,
+                        'name': var.name,
+                        'retail_price': str(var.retail_price) if var.retail_price else "0"
+                    } for var in cached_detail.sync_variants
+                ]
+            }
+    except (ImportError, AttributeError):
+        pass
+    
+    # Check our local cache
+    if (product_id in _order_product_cache and 
+        is_cache_valid(_order_product_cache[product_id]['timestamp'])):
+        return _order_product_cache[product_id]['data']
+    
+    # As a last resort, call the API (this is what we want to minimize)
+    print(f"WARNING: Making API call for product {product_id} - consider warming cache")
+    product_data = await printful_client.fetch_printful_product_detail_async(
+        product_id, store, db
+    )
+    
+    # Cache the result
+    _order_product_cache[product_id] = {
+        'data': product_data,
+        'timestamp': datetime.datetime.now()
+    }
+    
+    return product_data
 
 def _order_to_order_read(order: Order) -> OrderRead:
     """Convert Order model to OrderRead schema with tax_jurisdiction populated"""
@@ -103,7 +159,7 @@ async def get_shipping_rates(
         "zip": address.postal_code
     }
     
-    # Prepare items for shipping calculation
+    # Prepare items for shipping calculation and warm cache for upcoming order
     items = []
     for item in shipping_request.items:
         item_dict = {
@@ -113,6 +169,9 @@ async def get_shipping_rates(
         if item.external_variant_id:
             item_dict["external_variant_id"] = item.external_variant_id
         items.append(item_dict)
+        
+        # Note: We don't warm cache here since ShippingRateItem doesn't include product_id
+        # Cache warming will happen during order creation when product_id is available
     
     payload = {
         "recipient": recipient,
@@ -196,9 +255,9 @@ async def create_order(
     # Fetch and verify each item from Printful
     for item in order.items:
         try:
-            # Fetch product details from Printful
-            product_data = await printful_client.fetch_printful_product_detail_async(
-                int(item.product_id), store, db
+            # Get product details (cached or from API)
+            product_data = await get_product_data_for_order(
+                int(item.product_id), item.variant_id, store, db
             )
             
             # Find the correct variant and get its price
@@ -285,33 +344,58 @@ async def create_order(
     tax_amount = 0
     tax_details = None
     
+    # Only calculate taxes for Minnesota and California
+    states_requiring_tax = ["Minnesota", "California", "MN", "CA"]
+    shipping_state = address.state
+    
     try:
-        # Prepare items for tax calculation
-        tax_items = []
-        for item in verified_items:
-            tax_items.append({
-                "variant_id": item["variant_id"],  # Keep as string
-                "quantity": item["quantity"],
-                "retail_price": str(item["unit_price"] / 100),  # Convert cents to dollars
-                "source": "printful"  # All items are from Printful for now
-            })
-        
-        # Calculate taxes
-        tax_calculator = tax_service.CompositeTaxCalculator()
-        tax_result = await tax_calculator.calculate_order_taxes(
-            items=tax_items,
-            recipient=recipient,
-            db=db
-        )
-        
-        # Get tax amount
-        tax_amount = tax_result["tax_amount"]
-        tax_details = tax_result
-        
-        # Add tax to total amount
-        total_amount += tax_amount
+        if shipping_state in states_requiring_tax:
+            print(f"Calculating taxes for state: {shipping_state}")
+            
+            # Prepare items for tax calculation
+            tax_items = []
+            for item in verified_items:
+                tax_items.append({
+                    "variant_id": item["variant_id"],  # Keep as string
+                    "quantity": item["quantity"],
+                    "retail_price": str(item["unit_price"] / 100),  # Convert cents to dollars
+                    "source": "printful"  # All items are from Printful for now
+                })
+            
+            # Calculate taxes
+            tax_calculator = tax_service.CompositeTaxCalculator()
+            
+            try:
+                tax_result = await tax_calculator.calculate_order_taxes(
+                    items=tax_items,
+                    recipient=recipient,
+                    db=db
+                )
+                
+                # Get tax amount
+                tax_amount = tax_result["tax_amount"]
+                tax_details = tax_result
+                
+                # Add tax to total amount
+                total_amount += tax_amount
+                
+            except ValueError as ve:
+                error_message = str(ve).lower()
+                if "too many requests" in error_message or "429" in error_message:
+                    print("Rate limited by Printful tax API, proceeding without taxes")
+                    # Continue without taxes - this is a Printful limitation, not our fault
+                else:
+                    # Other ValueError, re-raise since it might be a real issue
+                    raise ve
+            except Exception as e:
+                # Other exceptions, re-raise
+                raise e
+        else:
+            print(f"Skipping tax calculation for state: {shipping_state} (only Minnesota and California require taxes)")
+
     except Exception as e:
         # Log the error but proceed with order creation
+        # Note: We can't reference db_order.id here since it hasn't been created yet
         await log_error(
             db=db,
             module="orders",
@@ -320,7 +404,7 @@ async def create_order(
             level="ERROR",
             exception=e,
             related_user_id=user.id,
-            related_order_id=db_order.id
+            related_order_id=None  # Order hasn't been created yet
         )
         # We'll continue without taxes if there's an error
     
