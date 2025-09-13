@@ -235,7 +235,7 @@ async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_
                         "variant_id": int(item.variant_id),
                         "quantity": item.quantity,
                         "retail_price": str(item.unit_price / 100),  # Convert to dollars
-                        "source": "printful"  # All items from Printful for now
+                        "source": "stripe"  # Use Stripe for tax calculations
                     })
                 
                 # Calculate taxes

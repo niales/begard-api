@@ -47,6 +47,7 @@ from sqlalchemy import and_
 from sqlalchemy.future import select
 from typing import List, Optional, Dict, Any
 import datetime
+from datetime import timezone
 import os
 from pydantic import BaseModel
 from sqlalchemy.orm import selectinload
@@ -68,9 +69,27 @@ def is_cache_valid(timestamp, ttl_minutes=20):
     """Check if cache timestamp is within TTL"""
     if timestamp is None:
         return False
-    now = datetime.datetime.now()
+    now = datetime.datetime.now(timezone.utc)
     cache_time = timestamp
     return (now - cache_time).total_seconds() < (ttl_minutes * 60)
+
+async def get_product_category(product_id: str, db: AsyncSession) -> str:
+    """Get the category for a product from enriched product data"""
+    try:
+        stmt = select(EnrichedProduct).where(
+            EnrichedProduct.product_id == str(product_id)
+        )
+        result = await db.execute(stmt)
+        enriched_product = result.scalars().first()
+        
+        if enriched_product and enriched_product.category:
+            return enriched_product.category
+        else:
+            # Default to empty string if no enriched data or category
+            return ""
+    except Exception as e:
+        print(f"Warning: Could not get category for product {product_id}: {e}")
+        return ""
 
 async def get_product_data_for_order(product_id: int, variant_id: str, store, db: AsyncSession):
     """Get minimal product data needed for order verification without API calls when possible"""
@@ -112,7 +131,7 @@ async def get_product_data_for_order(product_id: int, variant_id: str, store, db
     # Cache the result
     _order_product_cache[product_id] = {
         'data': product_data,
-        'timestamp': datetime.datetime.now()
+        'timestamp': datetime.datetime.now(timezone.utc)
     }
     
     return product_data
@@ -179,7 +198,6 @@ async def get_shipping_rates(
         "currency": "USD",
         "locale": "en_US"
     }
-    print("[Printful Shipping Rates Payload]", payload)
     
     # Fetch shipping rates from Printful
     try:
@@ -344,22 +362,26 @@ async def create_order(
     tax_amount = 0
     tax_details = None
     
-    # Only calculate taxes for Minnesota and California
+    # Only calculate taxes for states where we have nexus
     states_requiring_tax = ["Minnesota", "California", "MN", "CA"]
     shipping_state = address.state
     
     try:
         if shipping_state in states_requiring_tax:
-            print(f"Calculating taxes for state: {shipping_state}")
             
-            # Prepare items for tax calculation
+            # Prepare items for tax calculation with category information
             tax_items = []
             for item in verified_items:
+                # Get enriched product data to determine category
+                product_id = item["product_id"]
+                category = await get_product_category(product_id, db)
+                
                 tax_items.append({
                     "variant_id": item["variant_id"],  # Keep as string
                     "quantity": item["quantity"],
                     "retail_price": str(item["unit_price"] / 100),  # Convert cents to dollars
-                    "source": "printful"  # All items are from Printful for now
+                    "source": "stripe",  # Use Stripe for tax calculations
+                    "category": category  # Add category for tax code determination
                 })
             
             # Calculate taxes
@@ -376,14 +398,15 @@ async def create_order(
                 tax_amount = tax_result["tax_amount"]
                 tax_details = tax_result
                 
+                
                 # Add tax to total amount
                 total_amount += tax_amount
                 
             except ValueError as ve:
                 error_message = str(ve).lower()
                 if "too many requests" in error_message or "429" in error_message:
-                    print("Rate limited by Printful tax API, proceeding without taxes")
-                    # Continue without taxes - this is a Printful limitation, not our fault
+                    # Continue without taxes - rate limiting issue
+                    pass
                 else:
                     # Other ValueError, re-raise since it might be a real issue
                     raise ve
@@ -391,7 +414,8 @@ async def create_order(
                 # Other exceptions, re-raise
                 raise e
         else:
-            print(f"Skipping tax calculation for state: {shipping_state} (only Minnesota and California require taxes)")
+            # Skip tax calculation - no nexus in this state
+            pass
 
     except Exception as e:
         # Log the error but proceed with order creation
@@ -464,6 +488,7 @@ async def create_order(
     
     # Add shipping cost to total amount
     total_amount += shipping_cost
+    
     
     # Create order with verified total amount
     db_order = Order(
@@ -934,7 +959,6 @@ async def update_order(
                 "external_variant_id": getattr(item, 'external_variant_id', None)
             })
         
-        print("[DEBUG] Shipping items for Printful:", shipping_items)
         
         # Fetch shipping rates
         try:
@@ -1038,7 +1062,7 @@ async def update_order(
                     "variant_id": item.variant_id,
                     "quantity": item.quantity,
                     "retail_price": str(item.unit_price / 100),  # Convert cents to dollars
-                    "source": "printful"  # All items from Printful for now
+                    "source": "stripe"  # Use Stripe for tax calculations
                 })
             
             # Calculate taxes
@@ -1515,7 +1539,6 @@ async def admin_update_order(
                 "external_variant_id": getattr(item, 'external_variant_id', None)
             })
         
-        print("[DEBUG] Shipping items for Printful:", shipping_items)
         
         # Fetch shipping rates
         try:
@@ -1619,7 +1642,7 @@ async def admin_update_order(
                     "variant_id": item.variant_id,
                     "quantity": item.quantity,
                     "retail_price": str(item.unit_price / 100),  # Convert cents to dollars
-                    "source": "printful"  # All items from Printful for now
+                    "source": "stripe"  # Use Stripe for tax calculations
                 })
             
             # Calculate taxes
