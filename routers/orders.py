@@ -38,6 +38,8 @@ Modifiable States:
 - Orders can be modified when:
   * payment_status is: unpaid, pending, failed
   * fulfillment_status is: draft, failed
+  * OR when payment_status is 'pending' (even if fulfillment_status is 'pending')
+    This allows address changes during checkout when payment intent exists but payment hasn't completed
 - Admins can override these restrictions with force_update=true
 """
 
@@ -851,7 +853,9 @@ async def update_order(
             detail=f"Cannot modify order with payment status '{order.payment_status}'"
         )
     
-    if order.fulfillment_status in ['pending', 'fulfilled', 'shipped', 'canceled', 'returned']:
+    # Allow modifications if payment is still pending, even if fulfillment status is 'pending'
+    # This handles the case where a payment intent exists but payment hasn't completed
+    if order.payment_status != 'pending' and order.fulfillment_status in ['pending', 'fulfilled', 'shipped', 'canceled', 'returned']:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot modify order with fulfillment status '{order.fulfillment_status}'"
@@ -1430,7 +1434,9 @@ async def admin_update_order(
                 detail=f"Cannot modify order with payment status '{order.payment_status}'. Use force_update=true to override."
             )
         
-        if order.fulfillment_status in ['pending', 'fulfilled', 'shipped', 'canceled', 'returned']:
+        # Allow modifications if payment is still pending, even if fulfillment status is 'pending'
+        # This handles the case where a payment intent exists but payment hasn't completed
+        if order.payment_status != 'pending' and order.fulfillment_status in ['pending', 'fulfilled', 'shipped', 'canceled', 'returned']:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Cannot modify order with fulfillment status '{order.fulfillment_status}'. Use force_update=true to override."
@@ -1947,7 +1953,9 @@ async def delete_order(
             detail=f"Cannot delete order with payment status '{order.payment_status}'"
         )
     
-    if order.fulfillment_status in ['pending', 'fulfilled', 'shipped', 'canceled', 'returned']:
+    # Allow deletion if payment is still pending, even if fulfillment status is 'pending'
+    # This handles the case where a payment intent exists but payment hasn't completed
+    if order.payment_status != 'pending' and order.fulfillment_status in ['pending', 'fulfilled', 'shipped', 'canceled', 'returned']:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot delete order with fulfillment status '{order.fulfillment_status}'"
