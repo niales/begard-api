@@ -646,12 +646,20 @@ async def create_order(
         
         # Create payment intent
         try:
+            # Get tax calculation ID for Stripe Tax reporting if we calculated taxes
+            tax_calculation_id = None
+            if tax_details and 'stripe' in tax_details.get('details', {}):
+                stripe_tax_details = tax_details['details']['stripe']
+                if 'breakdown' in stripe_tax_details and 'stripe_calculation_id' in stripe_tax_details['breakdown']:
+                    tax_calculation_id = stripe_tax_details['breakdown']['stripe_calculation_id']
+            
             payment_intent = await stripe_client.create_payment_intent_async(
                 amount=db_order.total_amount,
                 currency="usd",
                 customer_id=user.stripe_customer_id,
                 metadata=metadata,
-                db=db
+                db=db,
+                tax_calculation_id=tax_calculation_id
             )
             
             # Update order with payment intent details

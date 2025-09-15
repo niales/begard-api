@@ -42,7 +42,8 @@ async def create_payment_intent_async(
     currency: str,
     customer_id: Optional[str] = None,
     metadata: Optional[Dict[str, str]] = None,
-    db: AsyncSession = None
+    db: AsyncSession = None,
+    tax_calculation_id: Optional[str] = None  # For Stripe Tax reporting
 ) -> Dict[str, Any]:
     """Create a payment intent in Stripe"""
     # Get Stripe API key
@@ -51,7 +52,6 @@ async def create_payment_intent_async(
     
     # Prepare payment intent data
     payment_intent_data = {
-        "amount": amount,
         "currency": currency,
         "automatic_payment_methods": {"enabled": True}
     }
@@ -61,6 +61,12 @@ async def create_payment_intent_async(
     
     if metadata:
         payment_intent_data["metadata"] = metadata
+    
+    payment_intent_data["amount"] = amount
+    
+    # Add tax calculation ID for Stripe Tax reporting if provided
+    if tax_calculation_id:
+        payment_intent_data["metadata"]["tax_calculation_id"] = tax_calculation_id
     
     # For related_order_id in logs if available
     related_order_id = None
@@ -76,11 +82,12 @@ async def create_payment_intent_async(
         endpoint="/v1/payment_intents",
         method="POST",
         request_data={
-            "amount": amount,
             "currency": currency,
             "automatic_payment_methods": {"enabled": True},
             "customer": customer_id if customer_id else None,
-            "metadata": metadata
+            "metadata": metadata,
+            "amount": amount,
+            "tax_calculation_id": tax_calculation_id
         },
         related_order_id=related_order_id
     ) as timer:
@@ -239,6 +246,55 @@ async def get_payment_intent_async(
                 module="stripe_client",
                 function="get_payment_intent_async",
                 message=f"Error retrieving payment intent: {str(e)}",
+                level="ERROR",
+                exception=e
+            )
+            raise
+
+async def create_tax_transaction_async(
+    tax_calculation_id: str,
+    reference: str,
+    db: AsyncSession = None
+) -> Dict[str, Any]:
+    """Create a tax transaction in Stripe for reporting purposes"""
+    # Get Stripe API key
+    settings = await get_stripe_settings_async(db)
+    stripe.api_key = settings["secret_key"]
+    
+    async with APICallTimer(
+        db=db,
+        service="stripe",
+        endpoint="/v1/tax/transactions/create_from_calculation",
+        method="POST",
+        request_data={
+            "calculation": tax_calculation_id,
+            "reference": reference
+        }
+    ) as timer:
+        try:
+            start_time = time.time()
+            # Create tax transaction from calculation
+            transaction = stripe.tax.Transaction.create_from_calculation(
+                calculation=tax_calculation_id,
+                reference=reference
+            )
+            execution_time_ms = int((time.time() - start_time) * 1000)
+            timer.execution_time_ms = execution_time_ms
+            timer.status_code = 200
+            timer.response_data = {
+                "id": transaction.id,
+                "reference": transaction.reference,
+                "calculation_id": tax_calculation_id
+            }
+            return transaction
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            await log_error(
+                db=db,
+                module="stripe_client",
+                function="create_tax_transaction_async",
+                message=f"Error creating tax transaction: {str(e)}",
                 level="ERROR",
                 exception=e
             )

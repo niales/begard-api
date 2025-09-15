@@ -770,7 +770,54 @@ async def handle_payment_succeeded(payment_intent, db: AsyncSession):
     # Update order payment status
     previous_payment_status = order.payment_status
     order.payment_status = 'paid'
+    
+    # If payment amount is different and within tolerance, update order with Stripe's final amount
+    # This handles automatic tax calculation differences
+    if payment_amount != order.total_amount and amount_difference <= PAYMENT_TOLERANCE_CENTS:
+        # Update order total to match what was actually charged
+        old_total = order.total_amount
+        order.total_amount = payment_amount
+        
+        # Update tax amount if tax details exist and we can calculate the difference
+        if order.tax_details and 'stripe_final_calculation' not in order.tax_details:
+            # Calculate new tax amount based on the difference
+            amount_diff = payment_amount - old_total
+            new_tax_amount = order.tax_amount + amount_diff
+            
+            # Only update if the new tax amount makes sense (non-negative)
+            if new_tax_amount >= 0:
+                order.tax_amount = new_tax_amount
+                
+                # Update tax details to record the Stripe adjustment
+                if order.tax_details:
+                    order.tax_details["stripe_payment_adjustment"] = {
+                        "original_total": old_total,
+                        "stripe_charged_total": payment_amount,
+                        "tax_adjustment": amount_diff,
+                        "final_tax_amount": new_tax_amount
+                    }
+    
     await db.commit()
+    
+    # Create Stripe Tax Transaction for tax reporting if we have a tax calculation ID
+    if tax_calculation_id := payment_intent.get('metadata', {}).get('tax_calculation_id'):
+        try:
+            await stripe_client.create_tax_transaction_async(
+                tax_calculation_id=tax_calculation_id,
+                reference=f"order_{order_id}",
+                db=db
+            )
+        except Exception as e:
+            # Log error but don't fail the payment processing
+            await log_error(
+                db=db,
+                module="payments",
+                function="handle_payment_succeeded",
+                message=f"Failed to create Stripe tax transaction: {str(e)}",
+                level="WARNING",
+                exception=e,
+                related_order_id=int(order_id)
+            )
     
     # Prepare notes and metadata for logging
     notes = "Payment successfully completed"
