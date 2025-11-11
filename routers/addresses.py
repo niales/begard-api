@@ -6,7 +6,7 @@ from sqlalchemy.orm import selectinload
 from typing import List
 
 from db import get_db, User, Address
-from schemas.users import AddressCreate, AddressRead, AddressUpdate
+from schemas.addresses import AddressCreate, AddressRead, AddressUpdate
 from auth import current_active_user
 from utils.logging import log_error
 

@@ -55,7 +55,8 @@ from pydantic import BaseModel
 from sqlalchemy.orm import selectinload
 
 from db import get_db, User, Order, OrderItem, Address, OrderShipment, OrderShipmentItem, EnrichedProduct
-from schemas.users import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, ShippingRateRequest, ShippingRateItem, ShippingOption, OrderStatusHistoryRead
+from schemas.orders import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, OrderStatusHistoryRead
+from schemas.shipping import ShippingRateRequest, ShippingRateItem, ShippingOption
 from auth import current_active_user, current_superuser, current_verified_user
 import printful_client
 import tax_service

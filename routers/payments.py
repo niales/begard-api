@@ -9,7 +9,7 @@ from datetime import datetime
 import os
 
 from db import get_db, User, Order, OrderItem
-from schemas.users import WebhookEvent
+from schemas.payments import WebhookEvent
 from auth import current_active_user, current_superuser
 import stripe_client
 import printful_client

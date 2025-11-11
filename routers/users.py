@@ -6,7 +6,8 @@ from typing import List, Optional
 from sqlalchemy.exc import IntegrityError
 
 from db import get_db, User, Address
-from schemas.users import UserRead, UserCreate, UserUpdate, AddressCreate, AddressRead, AddressUpdate
+from schemas.users import UserRead, UserCreate, UserUpdate
+from schemas.addresses import AddressCreate, AddressRead, AddressUpdate
 from auth import current_active_user, current_superuser, get_password_hash
 from utils.logging import log_error
 
