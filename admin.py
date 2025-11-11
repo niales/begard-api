@@ -15,10 +15,12 @@ import json
 
 router = APIRouter()
 
-# Get API key from environment or use a default for development
-# ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "dev-api-key-change-me-in-production")
-
-# Security dependency for admin routes
+# ================================
+# Note: Admin endpoints currently use FastAPI-Users superuser authentication
+# If you want to add API key authentication instead, uncomment and configure:
+#
+# ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "your-secure-api-key")
+#
 # def verify_api_key(x_api_key: str = Header(...)):
 #     """Verify that the API key in the X-API-Key header is valid"""
 #     if not secrets.compare_digest(x_api_key, ADMIN_API_KEY):
@@ -28,6 +30,10 @@ router = APIRouter()
 #             headers={"WWW-Authenticate": "ApiKey"},
 #         )
 #     return x_api_key
+#
+# Then replace `current_user: User = Depends(current_superuser)` with
+# `api_key: str = Depends(verify_api_key)` in endpoint signatures below.
+# ================================
 
 class ProductSource(str, Enum):
     printful = "printful"

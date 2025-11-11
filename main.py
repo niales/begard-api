@@ -1,3 +1,22 @@
+"""
+Begard API - Main Application Module
+
+This module serves as the entry point for the Begard API, a comprehensive e-commerce
+backend with print-on-demand integration, payment processing, and order management.
+
+Key Features:
+- Product catalog management with Printful integration
+- User authentication (JWT and cookie-based)
+- Order processing and fulfillment
+- Payment processing via Stripe
+- Email notifications via Mailtrap
+- Instagram integration
+- Comprehensive logging and error tracking
+- Rate limiting and caching
+
+For detailed documentation, visit /docs or /redoc when the API is running.
+"""
+
 from fastapi import FastAPI, Depends, HTTPException, Security, Header, Request
 from typing import List, Optional, Dict
 from fastapi.responses import JSONResponse
@@ -146,7 +165,6 @@ app.include_router(
 )
 
 # Custom routers
-# app.include_router(custom_auth_router)  # Commented out - marked as unused and conflicts with FastAPI-Users
 app.include_router(limited_auth_router)
 app.include_router(users_router)
 
@@ -363,28 +381,31 @@ async def get_product_detail(
 async def health_check(request: Request):
     return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
 
-# If you want to add Google OAuth (requires Google OAuth credentials)
-# Uncomment this when you have Google credentials
-"""
-from fastapi_users.authentication.strategy.db import DatabaseStrategy
-from httpx_oauth.clients.google import GoogleOAuth2
-
-# Configure Google OAuth
-google_oauth_client = GoogleOAuth2(
-    os.getenv("GOOGLE_CLIENT_ID", ""),
-    os.getenv("GOOGLE_CLIENT_SECRET", ""),
-    scopes=["email", "profile"]
-)
-
-# Include OAuth router
-app.include_router(
-    fastapi_users.get_oauth_router(
-        google_oauth_client,
-        cookie_auth_backend,
-        os.getenv("JWT_SECRET", "SECRET"),
-        redirect_url=os.getenv("OAUTH_REDIRECT_URL", "http://localhost:3000/auth/google/callback"),
-    ),
-    prefix="/auth/google",
-    tags=["auth"],
-)
-""" 
+# ================================
+# Optional: Google OAuth Integration
+# ================================
+# To enable Google OAuth, uncomment the code below and configure these environment variables:
+# - GOOGLE_CLIENT_ID: Your Google OAuth client ID
+# - GOOGLE_CLIENT_SECRET: Your Google OAuth client secret
+# - OAUTH_REDIRECT_URL: Your OAuth callback URL (e.g., https://yourdomain.com/auth/google/callback)
+#
+# Then uncomment this code:
+#
+# from httpx_oauth.clients.google import GoogleOAuth2
+#
+# google_oauth_client = GoogleOAuth2(
+#     os.getenv("GOOGLE_CLIENT_ID", ""),
+#     os.getenv("GOOGLE_CLIENT_SECRET", ""),
+#     scopes=["email", "profile"]
+# )
+#
+# app.include_router(
+#     fastapi_users.get_oauth_router(
+#         google_oauth_client,
+#         cookie_auth_backend,
+#         os.getenv("JWT_SECRET", "SECRET"),
+#         redirect_url=os.getenv("OAUTH_REDIRECT_URL", "http://localhost:3000/auth/google/callback"),
+#     ),
+#     prefix="/auth/google",
+#     tags=["auth"],
+# ) 
