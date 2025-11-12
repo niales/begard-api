@@ -705,7 +705,8 @@ async def create_order(
                 selectinload(Order.items),
                 selectinload(Order.address),
                 selectinload(Order.user),
-                selectinload(Order.status_history)
+                selectinload(Order.status_history),
+                selectinload(Order.shipments).selectinload(OrderShipment.items)
             ).where(Order.id == db_order.id)
             result = await db.execute(stmt)
             db_order = result.scalars().first()
@@ -1366,7 +1367,7 @@ async def update_order(
     result = await db.execute(stmt)
     order_with_relationships = result.scalars().first()
     
-    return OrderRead.from_orm(order_with_relationships)
+    return _order_to_order_read(order_with_relationships)
 
 @router.get("/admin/all", response_model=List[OrderRead])
 async def get_all_orders(

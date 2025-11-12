@@ -27,18 +27,19 @@ fastapi-users[sqlalchemy]==12.1.2  # Complete authentication system
 passlib[bcrypt]==1.7.4    # Password hashing with bcrypt
 python-jose[cryptography]==3.3.0  # JWT token handling
 bcrypt==4.1.1             # Bcrypt hashing algorithm
+argon2-cffi==23.1.0       # Argon2 password hashing (used by fastapi-users)
 
 # ================================
 # HTTP Clients & API Integration
 # ================================
 httpx==0.25.2             # Async HTTP client for API calls
 requests==2.31.0          # Sync HTTP client (used in some legacy code)
-httpx-oauth==0.11.2       # OAuth2 client for httpx
+httpx-oauth==0.16.1       # OAuth2 client for httpx
 
 # ================================
 # Payment Processing
 # ================================
-stripe==7.8.0             # Stripe payment processing SDK
+stripe>=11.0.0             # Stripe payment processing SDK
 
 # ================================
 # Print-on-Demand Integration
@@ -55,7 +56,7 @@ jinja2==3.1.2             # Template engine for emails
 # ================================
 # Image Processing
 # ================================
-Pillow==10.1.0            # Image manipulation library
+Pillow==10.4.0            # Image manipulation library
 
 # ================================
 # Rate Limiting & Security

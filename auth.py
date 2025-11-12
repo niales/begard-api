@@ -16,6 +16,7 @@ from fastapi_users.authentication.strategy.db import DatabaseStrategy
 from fastapi_users.db import SQLAlchemyUserDatabase
 from fastapi_users_db_sqlalchemy.access_token import SQLAlchemyAccessTokenDatabase
 from fastapi_users.manager import IntegerIDMixin
+from fastapi_users.password import PasswordHelper
 from passlib.context import CryptContext
 from sqlalchemy.exc import IntegrityError
 
@@ -25,6 +26,10 @@ from services.mailtrap_client import get_mailtrap_client
 
 # Set up logging
 logger = logging.getLogger(__name__)
+
+# Password hashing context that supports both Argon2 and bcrypt
+password_context = CryptContext(schemes=["argon2", "bcrypt"], deprecated="auto")
+password_helper = PasswordHelper(password_context)
 
 # JWT Settings
 SECRET = os.getenv("JWT_SECRET", "SECRET-CHANGE-THIS-IN-PRODUCTION")
@@ -76,6 +81,8 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         super().__init__(user_db)
         # Access the session from the user_db
         self.db_session = user_db.session
+        # Use our custom password helper that supports Argon2
+        self.password_helper = password_helper
 
     async def on_after_register(self, user: User, request: Optional[Request] = None):
         logger.info(f"User {user.id} has registered. Requesting verification.")
@@ -317,7 +324,5 @@ current_active_user = fastapi_users.current_user(active=True)
 current_superuser = fastapi_users.current_user(active=True, superuser=True)
 current_verified_user = fastapi_users.current_user(active=True, verified=True)
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
 def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password)
+    return password_helper.hash(password)
