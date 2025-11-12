@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to Begard API! This document provides guidelines and instructions for contributing to the project.
 
-## 📋 Table of Contents
+## Table of Contents
 
 - [Code of Conduct](#code-of-conduct)
 - [Getting Started](#getting-started)
@@ -13,7 +13,7 @@ Thank you for your interest in contributing to Begard API! This document provide
 - [Submitting Changes](#submitting-changes)
 - [Reporting Issues](#reporting-issues)
 
-## 🤝 Code of Conduct
+## Code of Conduct
 
 This project adheres to a code of conduct that all contributors are expected to follow:
 
@@ -23,7 +23,7 @@ This project adheres to a code of conduct that all contributors are expected to 
 - Prioritize the community and project health
 - Respect differing viewpoints and experiences
 
-## 🚀 Getting Started
+## Getting Started
 
 ### Prerequisites
 
@@ -78,7 +78,7 @@ This project adheres to a code of conduct that all contributors are expected to 
    uvicorn main:app --reload
    ```
 
-## 💻 Development Workflow
+## Development Workflow
 
 ### Branching Strategy
 
@@ -117,7 +117,7 @@ git fetch upstream
 git rebase upstream/dev
 ```
 
-## 📝 Coding Standards
+## Coding Standards
 
 ### Python Style Guide
 
@@ -225,7 +225,7 @@ async def list_items(
         )
 ```
 
-## 🧪 Testing
+## Testing
 
 ### Running Tests
 
@@ -279,7 +279,7 @@ async def test_create_order(async_client: AsyncClient, auth_headers):
     assert "id" in response.json()
 ```
 
-## 📚 Documentation
+## Documentation
 
 ### Code Documentation
 
@@ -303,7 +303,7 @@ When adding features that require documentation:
 - Include troubleshooting sections
 - Keep documentation up to date with code changes
 
-## 🔄 Submitting Changes
+## Submitting Changes
 
 ### Before Submitting
 
@@ -376,7 +376,7 @@ Prefixes:
 - `test`: Adding or updating tests
 - `chore`: Maintenance tasks
 
-## 🐛 Reporting Issues
+## Reporting Issues
 
 ### Before Reporting
 
@@ -412,14 +412,14 @@ When creating an issue, include:
 - `help wanted` - Extra attention needed
 - `question` - Further information requested
 
-## 🙏 Recognition
+## Recognition
 
 Contributors will be recognized in:
 - The project README
 - Release notes
 - GitHub contributors page
 
-## 📧 Questions?
+## Questions?
 
 If you have questions:
 
@@ -428,10 +428,10 @@ If you have questions:
 3. Open a new issue with the `question` label
 4. Reach out to maintainers
 
-## 📄 License
+## License
 
 By contributing, you agree that your contributions will be licensed under the Apache License 2.0.
 
 ---
 
-Thank you for contributing to Begard API! 🎉
+Thank you for contributing to Begard API!

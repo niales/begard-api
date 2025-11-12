@@ -6,7 +6,7 @@ A modern, production-ready e-commerce API built with FastAPI, featuring print-on
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.104+-green.svg)](https://fastapi.tiangolo.com/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-## 📋 Table of Contents
+## Table of Contents
 
 - [Overview](#overview)
 - [Features](#features)
@@ -25,21 +25,21 @@ A modern, production-ready e-commerce API built with FastAPI, featuring print-on
 - [Contributing](#contributing)
 - [License](#license)
 
-## 🎯 Overview
+## Overview
 
 Begard API is a comprehensive backend solution for e-commerce applications with print-on-demand capabilities. It handles everything from user authentication and product management to payment processing and order fulfillment through Printful's API.
 
 **Key Capabilities:**
-- 🛍️ Product catalog management with enrichment system
-- 👤 User authentication with JWT and cookie-based sessions
-- 💳 Secure payment processing via Stripe
-- 📦 Automated order fulfillment through Printful
-- 📧 Transactional email system with Mailtrap
-- 📱 Instagram integration for social commerce
-- 🔍 Comprehensive logging and error tracking
-- 🚀 Production-ready with rate limiting and caching
+- Product catalog management with enrichment system
+- User authentication with JWT and cookie-based sessions
+- Secure payment processing via Stripe
+- Automated order fulfillment through Printful
+- Transactional email system with Mailtrap
+- Instagram integration for social commerce
+- Comprehensive logging and error tracking
+- Production-ready with rate limiting and caching
 
-## ✨ Features
+## Features
 
 ### Core Features
 - **User Management**: Complete authentication system with email verification, password reset, and OAuth support
@@ -61,7 +61,7 @@ Begard API is a comprehensive backend solution for e-commerce applications with 
 - **Webhook Logging**: Complete audit trail of all webhook events
 - **Error Tracking**: Centralized error logging with stack traces
 
-## 🛠 Tech Stack
+## Tech Stack
 
 ### Core Framework
 - **FastAPI** - Modern, high-performance web framework
@@ -91,7 +91,7 @@ Begard API is a comprehensive backend solution for e-commerce applications with 
 - **Jinja2** - Email template rendering
 - **SlowAPI** - Rate limiting middleware
 
-## 📁 Project Structure
+## Project Structure
 
 ```
 begard-api/
@@ -158,7 +158,7 @@ begard-api/
 └── README.md               # This file
 ```
 
-## 🚀 Getting Started
+## Getting Started
 
 ### Prerequisites
 
@@ -247,7 +247,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --workers 4
 
 The API will be available at `http://localhost:8000`
 
-## 🐳 Docker Deployment
+## Docker Deployment
 
 ### Build the Docker image
 
@@ -308,7 +308,7 @@ Run with:
 docker-compose up -d
 ```
 
-## 📚 API Documentation
+## API Documentation
 
 ### Interactive Documentation
 
@@ -348,7 +348,7 @@ Once the application is running, visit:
 
 See the interactive documentation for complete API reference with request/response schemas.
 
-## 🔑 Key Features in Detail
+## Key Features in Detail
 
 ### Product Enrichment System
 
@@ -392,7 +392,7 @@ Comprehensive webhook handling for:
 - **API Key Support** - Optional API key authentication for admin endpoints
 - **hCaptcha Integration** - Bot protection
 
-## 💻 Development
+## Development
 
 ### Running Tests
 
@@ -440,17 +440,17 @@ flake8 .
 mypy .
 ```
 
-## 🤝 Contributing
+## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request. For major changes, please open an issue first to discuss what you would like to change.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed guidelines.
 
-## 📄 License
+## License
 
 This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
 
-## 🔗 Related Documentation
+## Related Documentation
 
 - **[Documentation Index](docs/README.md)** - Complete documentation directory
 - [Stripe Integration Guide](docs/STRIPE_README.md)
@@ -460,10 +460,10 @@ This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENS
 - [Order Status Tracking](docs/order_status_tracking.md)
 - [Client API Calls](docs/client-api-calls.md)
 
-## 📧 Support
+## Support
 
 For questions or support, please open an issue on GitHub.
 
 ---
 
-**Built with ❤️ using FastAPI**
+**Built with FastAPI**
