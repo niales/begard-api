@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 
 from db import User, get_user_db, get_access_token_db, AccessToken
 from utils.logging import log_error
-from mailtrap_client import get_mailtrap_client
+from services.mailtrap_client import get_mailtrap_client
 
 # Set up logging
 logger = logging.getLogger(__name__)

@@ -7,7 +7,7 @@ import os
 
 from db import Order, User, OrderItem, Address
 from utils.logging import log_error
-from mailtrap_client import get_mailtrap_client
+from .mailtrap_client import get_mailtrap_client
 
 # Frontend URL for email links
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")

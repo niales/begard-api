@@ -58,9 +58,9 @@ from db import get_db, User, Order, OrderItem, Address, OrderShipment, OrderShip
 from schemas.orders import OrderCreate, OrderRead, OrderUpdate, OrderItemCreate, OrderItemRead, OrderStatusHistoryRead
 from schemas.shipping import ShippingRateRequest, ShippingRateItem, ShippingOption
 from auth import current_active_user, current_superuser, current_verified_user
-import printful_client
-import tax_service
-import stripe_client
+from services import printful_client
+from services import tax_service
+from services import stripe_client
 from utils.logging import log_error, log_order_status_change
 
 router = APIRouter(prefix="/orders", tags=["orders"])

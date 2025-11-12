@@ -73,7 +73,7 @@ from datetime import datetime
 import os
 
 from db import get_db, Order, OrderShipment, OrderShipmentItem
-import printful_client
+from services import printful_client
 from utils.logging import log_webhook_event, log_error, log_order_status_change
 
 router = APIRouter(prefix="/printful", tags=["printful"])

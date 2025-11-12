@@ -11,7 +11,7 @@ import os
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from db import async_session_maker, EnrichedProduct, EnrichedVariant
-import printful_client
+from services import printful_client
 
 async def get_variant_colors_for_product(product_id: str, store):
     """Get all variant colors for a product from Printful"""

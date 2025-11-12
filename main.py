@@ -26,7 +26,7 @@ from models import Product, ProductsResponse, ProductDetailResponse, Variant
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-import printful_client
+from services import printful_client
 from pydantic import BaseModel
 import os
 import secrets
@@ -53,8 +53,8 @@ from routers.addresses import router as addresses_router
 from routers.payments import router as payments_router
 from routers.webhooks import router as webhooks_router
 from routers.instagram import router as instagram_router
-from product_logic import enrich_products_from_db_async, enrich_variants_from_db_async
-from variant_admin import router as variant_admin_router
+from services.product_logic import enrich_products_from_db_async, enrich_variants_from_db_async
+from routers.variant_admin import router as variant_admin_router
 
 # Import FastAPI-Users
 from auth import fastapi_users, jwt_auth_backend, cookie_auth_backend

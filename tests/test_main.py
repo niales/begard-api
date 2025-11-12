@@ -43,9 +43,9 @@ class TestProductEndpoints:
         mock_store.id = 1
         mock_store.token = "test_token"
         
-        with patch('printful_client.get_printful_store_async', return_value=mock_store):
-            with patch('printful_client.fetch_printful_products_async', return_value=[]):
-                with patch('printful_client.convert_printful_products_to_models', return_value=[]):
+        with patch('services.printful_client.get_printful_store_async', return_value=mock_store):
+            with patch('services.printful_client.fetch_printful_products_async', return_value=[]):
+                with patch('services.printful_client.convert_printful_products_to_models', return_value=[]):
                     response = await async_client.get("/products")
                     
                     assert response.status_code == 200
@@ -64,9 +64,9 @@ class TestProductEndpoints:
         mock_store.id = 1
         mock_store.token = "test_token"
         
-        with patch('printful_client.get_printful_store_async', return_value=mock_store):
-            with patch('printful_client.fetch_printful_products_async', return_value=[]):
-                with patch('printful_client.convert_printful_products_to_models', return_value=[]):
+        with patch('services.printful_client.get_printful_store_async', return_value=mock_store):
+            with patch('services.printful_client.fetch_printful_products_async', return_value=[]):
+                with patch('services.printful_client.convert_printful_products_to_models', return_value=[]):
                     response = await async_client.get(
                         "/products",
                         params={"limit": 10, "offset": 0, "featured": True}

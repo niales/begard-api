@@ -100,12 +100,6 @@ begard-api/
 ├── models.py               # Pydantic models for API schemas
 ├── auth.py                 # Authentication configuration
 ├── admin.py                # Admin API endpoints (router)
-├── variant_admin.py        # Variant management API endpoints (router)
-├── product_logic.py        # Product enrichment logic
-├── printful_client.py      # Printful API client
-├── stripe_client.py        # Stripe API client
-├── tax_service.py          # Tax calculation service
-├── mailtrap_client.py      # Email service client
 │
 ├── routers/                # API route handlers
 │   ├── addresses.py        # Address management
@@ -116,15 +110,22 @@ begard-api/
 │   ├── orders.py           # Order management
 │   ├── payments.py         # Payment processing
 │   ├── printful_webhook.py # Printful webhook handler
+│   ├── variant_admin.py    # Variant management API endpoints
 │   ├── users.py            # User management
 │   └── webhooks.py         # Stripe webhook handler
 │
 ├── schemas/                # Pydantic schemas
 │   └── users.py            # User-related schemas
 │
-├── services/               # Business logic services
+├── services/               # Business logic services and external clients
+│   ├── __init__.py
 │   ├── email.py            # Email service
-│   └── instagram.py        # Instagram service
+│   ├── instagram.py        # Instagram service
+│   ├── product_logic.py    # Product enrichment logic
+│   ├── printful_client.py  # Printful API client
+│   ├── stripe_client.py    # Stripe API client
+│   ├── tax_service.py      # Tax calculation service
+│   └── mailtrap_client.py  # Email client (Mailtrap)
 │
 ├── utils/                  # Utility functions
 │   └── logging.py          # Logging utilities

@@ -11,9 +11,9 @@ import os
 from db import get_db, User, Order, OrderItem
 from schemas.payments import WebhookEvent
 from auth import current_active_user, current_superuser
-import stripe_client
-import printful_client
-import tax_service
+from services import stripe_client
+from services import printful_client
+from services import tax_service
 from utils.logging import log_webhook_event, log_error, APICallTimer, log_order_status_change
 from services.email import send_order_confirmation_email
 
@@ -938,7 +938,7 @@ async def handle_payment_canceled(payment_intent, db: AsyncSession):
     if order.printful_order_id and order.fulfillment_status in ['draft', 'pending']:
         if environment == "prod":
             try:
-                import printful_client
+                from services import printful_client
                 cancel_result = await printful_client.cancel_printful_order_async(
                     order_id=order.printful_order_id,
                     store=None,  # Will use default store
@@ -1246,7 +1246,7 @@ async def handle_charge_refunded(charge, db: AsyncSession):
     if is_full_refund and order.printful_order_id and order.fulfillment_status in ['draft', 'pending']:
         if environment == "prod":
             try:
-                import printful_client
+                from services import printful_client
                 cancel_result = await printful_client.cancel_printful_order_async(
                     order_id=order.printful_order_id,
                     store=None,  # Will use default store

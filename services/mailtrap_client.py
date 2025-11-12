@@ -40,16 +40,6 @@ class MailtrapClient:
     ) -> bool:
         """
         Send an email via Mailtrap API.
-        
-        Args:
-            to_email: Recipient email address
-            subject: Email subject
-            html_content: HTML content of the email
-            text_content: Plain text content (optional)
-            template_variables: Variables for template substitution (optional)
-            
-        Returns:
-            bool: True if email was sent successfully, False otherwise
         """
         headers = {
             "Authorization": f"Bearer {self.api_token}",
@@ -75,7 +65,6 @@ class MailtrapClient:
                 text_content = template.render(**template_variables)
             except Exception as e:
                 print(f"Warning: Failed to render text template: {str(e)}")
-                # Fallback to simple replacement for basic variables
                 for key, value in template_variables.items():
                     placeholder = f"{{{{ {key} }}}}"
                     text_content = text_content.replace(placeholder, str(value))
@@ -121,15 +110,6 @@ class MailtrapClient:
     ) -> bool:
         """
         Send an email using an HTML template file with Jinja2 rendering.
-        
-        Args:
-            to_email: Recipient email address
-            subject: Email subject
-            template_path: Path to the HTML template file (relative to templates directory)
-            template_variables: Variables to substitute in the template
-            
-        Returns:
-            bool: True if email was sent successfully, False otherwise
         """
         try:
             # Use Jinja2 to load and render the template
@@ -158,3 +138,5 @@ def get_mailtrap_client() -> MailtrapClient:
     if _mailtrap_client is None:
         _mailtrap_client = MailtrapClient()
     return _mailtrap_client
+
+
