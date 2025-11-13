@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Verify Your Email</title>
+    <style>
+        body {
+            font-family: system-ui, sans-serif;
+            background-color: #f4f6f8;
+            margin: 0;
+            padding: 0;
+        }
+        .container {
+            max-width: 600px;
+            margin: 40px auto;
+            padding: 24px;
+            background: #ffffff;
+            border-radius: 12px;
+            box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+        }
+        .header {
+            text-align: center;
+            border-bottom: 1px solid #e0e0e0;
+            padding-bottom: 16px;
+        }
+        .header h1 {
+            color: #2c3e50;
+            margin: 0;
+        }
+        .content {
+            padding: 24px 0;
+        }
+        .button {
+            display: inline-block;
+            background-color: #6f88a6;
+            color: white;
+            padding: 12px 24px;
+            text-decoration: none;
+            border-radius: 8px;
+            font-weight: bold;
+            transition: background-color 0.3s ease;
+        }
+        .button:hover {
+            background-color: #5a6f8c;
+        }
+        .url-display {
+            background-color: #f8f9fa;
+            border: 1px solid #e9ecef;
+            border-radius: 6px;
+            padding: 12px;
+            margin: 12px 0;
+            font-family: 'Courier New', monospace;
+            font-size: 13px;
+            color: #495057;
+            word-break: break-all;
+            overflow-wrap: break-word;
+            line-height: 1.5;
+        }
+        .footer {
+            font-size: 12px;
+            color: #888;
+            text-align: center;
+            border-top: 1px solid #e0e0e0;
+            padding-top: 16px;
+            margin-top: 24px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Email Verification</h1>
+        </div>
+        <div class="content">
+            <p>Hello,</p>
+            <p>Thank you for registering with Begard. Please verify your email address by clicking the button below:</p>
+            <p style="text-align: center;">
+                <a href="{{ verify_url }}" class="button">Verify Email Address</a>
+            </p>
+            <p>If the button doesn't work, copy and paste this link into your browser:</p>
+            <div class="url-display">{{ verify_url }}</div>
+            <p>This link will expire in 24 hours.</p>
+            <p>Thank you,<br>The Begard Team</p>
+        </div>
+        <div class="footer">
+            <p>This email was sent to {{ email }}. If you have questions, please contact support at <a href="mailto:begardgear@gmail.com">begardgear@gmail.com</a>.</p>
+            <p>&copy; {{ year }} Begard Gear. All rights reserved.</p>
+        </div>
+    </div>
+</body>
+</html>

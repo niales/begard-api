@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Order Confirmation</title>
+    <style>
+        body {
+            font-family: system-ui, sans-serif;
+            background-color: #f4f6f8;
+            margin: 0;
+            padding: 0;
+            color: #2c3e50;
+        }
+        .container {
+            max-width: 600px;
+            margin: 40px auto;
+            padding: 24px;
+            background: #ffffff;
+            border-radius: 12px;
+            box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+        }
+        .header {
+            text-align: center;
+            border-bottom: 1px solid #e0e0e0;
+            padding-bottom: 16px;
+        }
+        .header h1 {
+            color: #2c3e50;
+            margin: 0;
+        }
+        .content {
+            padding: 24px 0;
+        }
+        .order-info {
+            margin-bottom: 24px;
+        }
+        .order-info-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 24px;
+            margin-bottom: 24px;
+        }
+        .info-section h3 {
+            color: #6f88a6;
+            margin: 0 0 8px 0;
+            font-size: 14px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .info-section p {
+            margin: 0;
+            line-height: 1.5;
+        }
+
+        .items-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 24px 0;
+            font-size: 14px;
+            table-layout: fixed;
+        }
+        .items-table th {
+            background-color: #f8f9fa;
+            text-align: left;
+            padding: 12px;
+            border-bottom: 2px solid #e0e0e0;
+            font-weight: 600;
+            word-wrap: break-word;
+        }
+        .items-table td {
+            padding: 12px;
+            border-bottom: 1px solid #e0e0e0;
+            word-wrap: break-word;
+            vertical-align: top;
+        }
+        .items-table .product-cell {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+        }
+        .product-image {
+            width: 48px;
+            height: 48px;
+            object-fit: cover;
+            border-radius: 4px;
+            flex-shrink: 0;
+        }
+        .product-name {
+            display: block;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+            max-width: 100%;
+        }
+        /* Column widths */
+        .items-table th:nth-child(1) { width: 40%; } /* Item */
+        .items-table th:nth-child(2) { width: 20%; } /* Variant */
+        .items-table th:nth-child(3) { width: 15%; } /* Price */
+        .items-table th:nth-child(4) { width: 10%; } /* Quantity */
+        .items-table th:nth-child(5) { width: 15%; } /* Total */
+        
+        /* Responsive table */
+        @media screen and (max-width: 600px) {
+            .items-table, .items-table tbody, .items-table tr, .items-table td {
+                display: block;
+                width: 100%;
+            }
+            .items-table thead {
+                display: none;
+            }
+            .items-table tr {
+                margin-bottom: 24px;
+                border: 1px solid #e0e0e0;
+                border-radius: 8px;
+                padding: 12px;
+            }
+            .items-table td {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                padding: 8px 0;
+                border: none;
+            }
+            .items-table td::before {
+                content: attr(data-label);
+                font-weight: 600;
+                margin-right: 12px;
+                color: #6f88a6;
+            }
+            .items-table td:not(:last-child) {
+                border-bottom: 1px solid #f0f0f0;
+            }
+            .items-table .product-cell {
+                display: flex;
+                align-items: center;
+                width: 100%;
+            }
+            .product-image {
+                width: 64px;
+                height: 64px;
+            }
+        }
+        .summary-box {
+            background-color: #f8f9fa;
+            border-radius: 8px;
+            padding: 16px;
+            margin-top: 24px;
+        }
+        .summary-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 8px;
+        }
+        .summary-row.total {
+            border-top: 1px solid #e0e0e0;
+            margin-top: 8px;
+            padding-top: 8px;
+            font-weight: bold;
+        }
+        .button {
+            display: inline-block;
+            background-color: #6f88a6;
+            color: white;
+            padding: 12px 24px;
+            text-decoration: none;
+            border-radius: 8px;
+            font-weight: bold;
+            transition: background-color 0.3s ease;
+        }
+        .button:hover {
+            background-color: #5a6f8c;
+        }
+        .footer {
+            font-size: 12px;
+            color: #888;
+            text-align: center;
+            border-top: 1px solid #e0e0e0;
+            padding-top: 16px;
+            margin-top: 24px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Order Confirmation</h1>
+        </div>
+        <div class="content">
+            <p>Hello {{ customer_name }},</p>
+            <p>Thank you for your order! We've received your purchase and are processing it now.</p>
+            
+            <div class="order-info">
+                <div class="order-info-grid">
+                    <div class="info-section">
+                        <h3>Order Details</h3>
+                        <p>Order #{{ order_id }}</p>
+                        <p>Placed on {{ order_date }}</p>
+                    </div>
+                    <div class="info-section">
+                        <h3>Shipping Address</h3>
+                        <p>{{ shipping_name }}</p>
+                        <p>{{ shipping_address_line1 }}</p>
+                        {% if shipping_address_line2 %}
+                        <p>{{ shipping_address_line2 }}</p>
+                        {% endif %}
+                        <p>{{ shipping_city }}, {{ shipping_state }} {{ shipping_postal_code }}</p>
+                        <p>{{ shipping_country }}</p>
+                    </div>
+                </div>
+                
+                <table class="items-table">
+                    <thead>
+                        <tr>
+                            <th>Item</th>
+                            <th>Variant</th>
+                            <th>Price</th>
+                            <th>Quantity</th>
+                            <th>Total</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for item in order_items %}
+                        <tr>
+                            <td>
+                                <div class="product-cell">
+                                    {% if item.image_url %}
+                                    <img src="{{ item.image_url }}" alt="{{ item.name }}" class="product-image">
+                                    {% endif %}
+                                    <span class="product-name">{{ item.name }}</span>
+                                </div>
+                            </td>
+                            <td data-label="Variant">{{ item.variant }}</td>
+                            <td data-label="Price">{{ item.unit_price }}</td>
+                            <td data-label="Quantity">{{ item.quantity }}</td>
+                            <td data-label="Total">{{ item.total_price }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+
+                <div class="summary-box">
+                    <div class="summary-row">
+                        <span>Subtotal</span>
+                        <span>{{ subtotal }}</span>
+                    </div>
+                    {% if shipping_cost %}
+                    <div class="summary-row">
+                        <span>Shipping</span>
+                        <span>{{ shipping_cost }}</span>
+                    </div>
+                    {% endif %}
+                    {% if tax_amount %}
+                    <div class="summary-row">
+                        <span>Tax</span>
+                        <span>{{ tax_amount }}</span>
+                    </div>
+                    {% endif %}
+                    <div class="summary-row total">
+                        <span>Total</span>
+                        <span>{{ total_amount }}</span>
+                    </div>
+                </div>
+            </div>
+
+            <p style="text-align: center;">
+                <a href="{{ order_tracking_url }}" class="button">Track Your Order</a>
+            </p>
+
+            <p>If you have any questions about your order, please don't hesitate to contact us.</p>
+            
+            <p>Thank you for shopping with us!<br>The Begard Team</p>
+        </div>
+        <div class="footer">
+            <p>This email was sent to {{ customer_email }}. If you have questions, please contact support at <a href="mailto:begardgear@gmail.com">begardgear@gmail.com</a>.</p>
+            <p>&copy; {{ year }} Begard Gear. All rights reserved.</p>
+        </div>
+    </div>
+</body>
+</html>

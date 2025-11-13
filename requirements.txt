@@ -1,0 +1,76 @@
+# ================================
+# Begard API - Python Dependencies
+# ================================
+# All versions are pinned for reproducibility
+# Update with: pip install -U <package> && pip freeze > requirements.txt
+
+# ================================
+# Core Web Framework
+# ================================
+fastapi==0.104.1          # Modern, high-performance web framework
+uvicorn[standard]==0.24.0  # ASGI server with websocket support
+pydantic[email]==2.5.0    # Data validation with email support
+pydantic-settings==2.1.0  # Settings management from environment
+
+# ================================
+# Database & ORM
+# ================================
+sqlalchemy==2.0.23        # Async ORM for database operations
+asyncmy==0.2.9            # Async MySQL driver for SQLAlchemy
+mysql-connector-python==8.2.0  # MySQL connector (legacy, may be removable)
+alembic==1.13.0           # Database migration tool
+
+# ================================
+# Authentication & Security
+# ================================
+fastapi-users[sqlalchemy]==12.1.2  # Complete authentication system
+passlib[bcrypt]==1.7.4    # Password hashing with bcrypt
+python-jose[cryptography]==3.3.0  # JWT token handling
+bcrypt==4.1.1             # Bcrypt hashing algorithm
+argon2-cffi==23.1.0       # Argon2 password hashing (used by fastapi-users)
+
+# ================================
+# HTTP Clients & API Integration
+# ================================
+httpx==0.25.2             # Async HTTP client for API calls
+requests==2.31.0          # Sync HTTP client (used in some legacy code)
+httpx-oauth==0.16.1       # OAuth2 client for httpx
+
+# ================================
+# Payment Processing
+# ================================
+stripe>=11.0.0             # Stripe payment processing SDK
+
+# ================================
+# Print-on-Demand Integration
+# ================================
+# Note: Printful integration uses httpx/requests directly
+# No dedicated SDK required
+
+# ================================
+# Email & Templates
+# ================================
+jinja2==3.1.2             # Template engine for emails
+# Note: Using Mailtrap API via httpx (no dedicated package needed)
+
+# ================================
+# Image Processing
+# ================================
+Pillow==10.4.0            # Image manipulation library
+
+# ================================
+# Rate Limiting & Security
+# ================================
+slowapi==0.1.9            # Rate limiting middleware for FastAPI
+
+# ================================
+# Development & Testing (Optional)
+# ================================
+# Uncomment for development:
+# pytest==7.4.3           # Testing framework
+# pytest-asyncio==0.21.1  # Async test support
+# pytest-cov==4.1.0       # Code coverage
+# black==23.12.0          # Code formatter
+# flake8==6.1.0           # Linter
+# mypy==1.7.1             # Static type checker
+# pytest-httpx==0.30.0    # Mock HTTP requests in tests
