@@ -1,6 +1,6 @@
 from typing import List, Optional, Dict, Any
 from datetime import datetime
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from .addresses import AddressRead
 
 
@@ -12,7 +12,7 @@ class OrderItemBase(BaseModel):
 
 
 class OrderItemCreate(OrderItemBase):
-    pass
+    quantity: int = Field(1, ge=1, le=100)
 
 
 class OrderItemRead(OrderItemBase):
@@ -98,7 +98,7 @@ class OrderStatusHistoryRead(BaseModel):
 
 
 class OrderCreate(BaseModel):
-    items: List[OrderItemCreate]
+    items: List[OrderItemCreate] = Field(min_length=1, max_length=50)
     shipping_address_id: int
     shipping_method_id: str
 

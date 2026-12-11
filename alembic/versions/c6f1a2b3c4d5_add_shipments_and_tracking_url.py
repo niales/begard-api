@@ -7,7 +7,7 @@ Create Date: 2025-08-26 00:00:00.000000
 """
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -19,9 +19,23 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # Orders: add tracking_url and printful_dashboard_url
-    op.add_column('orders', sa.Column('tracking_url', sa.String(length=1024), nullable=True))
-    op.add_column('orders', sa.Column('printful_dashboard_url', sa.String(length=1024), nullable=True))
+    # Orders: tracking_url and printful_dashboard_url need to hold 1024 characters.
+    # add_stripe_payment_tables already creates them with 255, so widen them if they
+    # exist and only add them if they don't. Offline (--sql) mode can't inspect the
+    # database, so assume the earlier migration ran.
+    columns = ('tracking_url', 'printful_dashboard_url')
+    if context.is_offline_mode():
+        existing = set(columns)
+    else:
+        existing = {c['name'] for c in sa.inspect(op.get_bind()).get_columns('orders')}
+    for name in columns:
+        if name in existing:
+            op.alter_column('orders', name,
+                            existing_type=sa.String(length=255),
+                            type_=sa.String(length=1024),
+                            existing_nullable=True)
+        else:
+            op.add_column('orders', sa.Column(name, sa.String(length=1024), nullable=True))
 
     # Create order_shipments table
     op.create_table(
@@ -82,8 +96,7 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_order_shipments_id'), table_name='order_shipments')
     op.drop_table('order_shipments')
 
-    # Remove columns from orders
-    op.drop_column('orders', 'printful_dashboard_url')
-    op.drop_column('orders', 'tracking_url')
+    # orders.tracking_url and orders.printful_dashboard_url are left in place:
+    # add_stripe_payment_tables created them and drops them in its own downgrade.
 
 

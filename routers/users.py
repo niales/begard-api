@@ -8,10 +8,23 @@ from sqlalchemy.exc import IntegrityError
 from db import get_db, User, Address
 from schemas.users import UserRead, UserCreate, UserUpdate
 from schemas.addresses import AddressCreate, AddressRead, AddressUpdate
-from auth import current_active_user, current_superuser, get_password_hash
+from auth import (
+    check_password_length,
+    current_active_user,
+    current_superuser,
+    get_password_hash,
+    verify_password,
+)
+from fastapi_users.exceptions import InvalidPasswordException
 from utils.logging import log_error
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+def _require_valid_password(password: Optional[str]) -> None:
+    try:
+        check_password_length(password or "")
+    except InvalidPasswordException as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=e.reason)
 
 @router.get("/me", response_model=UserRead)
 async def read_user_me(
@@ -41,9 +54,18 @@ async def update_user_me(
     current_user: User = Depends(current_active_user),
     db: AsyncSession = Depends(get_db)
 ):
+    # A stolen session alone must not be enough to take over the account
+    if "password" in user.model_fields_set:
+        if not verify_password(user.current_password or "", current_user.hashed_password):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Current password is missing or incorrect"
+            )
+        _require_valid_password(user.password)
+
     try:
         # Update user attributes
-        update_data = user.model_dump(exclude_unset=True)
+        update_data = user.model_dump(exclude_unset=True, exclude={"current_password"})
         
         # Handle password hashing if provided
         if "password" in update_data:
@@ -147,6 +169,9 @@ async def update_user(
     superuser: User = Depends(current_superuser),
     db: AsyncSession = Depends(get_db)
 ):
+    if "password" in user_update.model_fields_set:
+        _require_valid_password(user_update.password)
+
     try:
         stmt = select(User).where(User.id == user_id)
         result = await db.execute(stmt)
@@ -156,7 +181,7 @@ async def update_user(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
         
         # Update user attributes
-        update_data = user_update.model_dump(exclude_unset=True)
+        update_data = user_update.model_dump(exclude_unset=True, exclude={"current_password"})
         
         # Handle password hashing if provided
         if "password" in update_data:

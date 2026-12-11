@@ -217,6 +217,41 @@ async def get_payment_intent_async(
             )
             raise
 
+async def cancel_payment_intent_async(
+    payment_intent_id: str,
+    db: AsyncSession = None,
+    related_order_id: Optional[int] = None
+) -> Dict[str, Any]:
+    """Cancel a payment intent so that it can no longer be paid"""
+    settings = await get_stripe_settings_async(db)
+    stripe.api_key = settings["secret_key"]
+    async with APICallTimer(
+        db=db,
+        service="stripe",
+        endpoint=f"/v1/payment_intents/{payment_intent_id}/cancel",
+        method="POST",
+        request_data=None,
+        related_order_id=related_order_id
+    ) as timer:
+        try:
+            payment_intent = stripe.PaymentIntent.cancel(payment_intent_id)
+            timer.status_code = 200
+            timer.response_data = {"id": payment_intent.id, "status": payment_intent.status}
+            return payment_intent
+        except Exception as e:
+            timer.success = False
+            timer.error_message = str(e)
+            await log_error(
+                db=db,
+                module="stripe_client",
+                function="cancel_payment_intent_async",
+                message=f"Error canceling payment intent {payment_intent_id}: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_order_id=related_order_id
+            )
+            raise
+
 async def create_tax_transaction_async(
     tax_calculation_id: str,
     reference: str,

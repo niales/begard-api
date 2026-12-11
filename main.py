@@ -59,10 +59,10 @@ from routers.variant_admin import router as variant_admin_router
 # Import FastAPI-Users
 from auth import fastapi_users, jwt_auth_backend, cookie_auth_backend
 from schemas.users import UserCreate, UserRead, UserUpdate, UserRegisterResponse, UserRegister
-from fastapi_users.schemas import model_validate
 from utils.logging import log_error
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
+from slowapi import _rate_limit_exceeded_handler
+from utils.rate_limit import limiter, rate_limit
+from utils.body_limit import BodySizeLimitMiddleware
 from slowapi.errors import RateLimitExceeded
 from routers.printful_webhook import router as printful_webhook_router
  
@@ -92,7 +92,6 @@ def is_cache_valid(timestamp):
 app = FastAPI()
 
 # Rate limiting setup
-limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -112,6 +111,10 @@ if frontend_url:
         origins.append(frontend_url)
 
 print(f"[CORS] Configured origins: {origins}")
+
+# No endpoint takes uploads, so cap request bodies. Added before CORS so that CORS
+# wraps it and 413 responses still get CORS headers.
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=1024 * 1024)
 
 app.add_middleware(
     CORSMiddleware,
@@ -133,39 +136,47 @@ app.include_router(webhooks_router)
 app.include_router(printful_webhook_router)
 app.include_router(instagram_router, prefix="/instagram", tags=["instagram"])
 
+# Must come before the FastAPI-Users routers: the first matching route wins, and theirs
+# includes a /auth/forgot-password without hCaptcha.
+app.include_router(limited_auth_router)
+
 # FastAPI-Users routers
 app.include_router(
     fastapi_users.get_auth_router(jwt_auth_backend),
     prefix="/auth/jwt",
+    dependencies=[Depends(rate_limit("10/minute", "login"))],
     tags=["auth"],
 )
 
 app.include_router(
     fastapi_users.get_auth_router(cookie_auth_backend),
     prefix="/auth/cookie",
+    dependencies=[Depends(rate_limit("10/minute", "login"))],
     tags=["auth"],
 )
 
 app.include_router(
     fastapi_users.get_register_router(UserRegister, UserCreate),
     prefix="/auth",
+    dependencies=[Depends(rate_limit("5/minute", "register"))],
     tags=["auth"],
 )
 
 app.include_router(
     fastapi_users.get_reset_password_router(),
     prefix="/auth",
+    dependencies=[Depends(rate_limit("5/minute", "reset-password"))],
     tags=["auth"],
 )
 
 app.include_router(
     fastapi_users.get_verify_router(UserRegister),
     prefix="/auth",
+    dependencies=[Depends(rate_limit("5/minute", "verify"))],
     tags=["auth"],
 )
 
 # Custom routers
-app.include_router(limited_auth_router)
 app.include_router(users_router)
 
 # Product status
@@ -276,7 +287,7 @@ async def get_products(
                 level="ERROR",
                 exception=e
             )
-            raise HTTPException(status_code=500, detail=f"Error fetching products: {str(e)}")
+            raise HTTPException(status_code=500, detail="Error fetching products")
     
     raise HTTPException(status_code=400, detail="Unsupported product source")
 
@@ -361,7 +372,7 @@ async def get_product_detail(
                 level="WARNING",
                 exception=e
             )
-            raise HTTPException(status_code=404, detail=str(e))
+            raise HTTPException(status_code=404, detail="Product not found")
         except Exception as e:
             await log_error(
                 db=db,
@@ -371,7 +382,7 @@ async def get_product_detail(
                 level="ERROR",
                 exception=e
             )
-            raise HTTPException(status_code=500, detail=f"Error fetching product detail: {str(e)}")
+            raise HTTPException(status_code=500, detail="Error fetching product detail")
     
     raise HTTPException(status_code=400, detail="Unsupported product source")
 

@@ -9,7 +9,7 @@ curl --request POST \
   --header 'Content-Type: application/json' \
   --header 'User-Agent: insomnia/11.0.2' \
   --data '{
-  "url": "https://begard-api-dev.up.railway.app/printful/wh-7f3a8b2c9e1d6f4a",
+  "url": "https://{HOST}/printful/webhook/{PRINTFUL_WEBHOOK_SECRET}",
   "types": [
     "order_created",
     "order_updated",
@@ -26,7 +26,9 @@ curl --request POST \
 }'
 
 SECURITY IMPLEMENTATION:
-- Obfuscated endpoint: /printful/wh-7f3a8b2c9e1d6f4a (not /printful/webhook)
+- v1 webhooks are unsigned, so the URL contains a secret: PRINTFUL_WEBHOOK_SECRET.
+  Never commit the real URL. To change the secret, set the new one and run the call
+  above; it replaces the store's existing webhook URL.
 - Hidden from OpenAPI documentation (include_in_schema=False)
 - Comprehensive IP address logging for security analysis
 
@@ -69,6 +71,8 @@ from sqlalchemy import select, and_
 from sqlalchemy.orm import selectinload
 from typing import Dict, Any
 import json
+import logging
+import secrets
 from datetime import datetime
 import os
 
@@ -80,6 +84,21 @@ router = APIRouter(prefix="/printful", tags=["printful"])
 
 # Get environment setting
 IS_PRODUCTION = os.getenv("ENVIRONMENT", "development").lower() == "prod"
+
+logger = logging.getLogger(__name__)
+
+# Printful can't sign v1 webhooks, so knowing this secret is what proves a request is theirs
+WEBHOOK_SECRET = os.getenv("PRINTFUL_WEBHOOK_SECRET", "").strip()
+MIN_WEBHOOK_SECRET_LENGTH = 32
+if WEBHOOK_SECRET and len(WEBHOOK_SECRET) < MIN_WEBHOOK_SECRET_LENGTH:
+    logger.error(
+        f"PRINTFUL_WEBHOOK_SECRET is ignored: it must be at least {MIN_WEBHOOK_SECRET_LENGTH} characters"
+    )
+    WEBHOOK_SECRET = ""
+
+# The old URL is public (it's in git history), so anyone can send fake webhooks to it.
+# It only stays on until Printful uses the new URL; then set this to "false" and delete it.
+LEGACY_WEBHOOK_ENABLED = os.getenv("PRINTFUL_LEGACY_WEBHOOK_ENABLED", "true").strip().lower() == "true"
 
 def get_client_ip(request: Request) -> str:
     """
@@ -106,17 +125,38 @@ def get_client_ip(request: Request) -> str:
     
     return "unknown"
 
-@router.post("/wh-7f3a8b2c9e1d6f4a", status_code=status.HTTP_200_OK, include_in_schema=False)
-async def handle_printful_webhook_obfuscated(
+@router.post("/webhook/{secret}", status_code=status.HTTP_200_OK, include_in_schema=False)
+async def handle_printful_webhook(
+    secret: str,
     request: Request,
     db: AsyncSession = Depends(get_db)
 ):
+    """Handle webhooks sent to the secret URL registered with Printful"""
+    # Reject before reading or storing anything
+    if not WEBHOOK_SECRET or not secrets.compare_digest(secret.encode(), WEBHOOK_SECRET.encode()):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return await process_printful_webhook(request, db)
+
+@router.post("/wh-7f3a8b2c9e1d6f4a", status_code=status.HTTP_200_OK, include_in_schema=False)
+async def handle_printful_webhook_legacy(
+    request: Request,
+    db: AsyncSession = Depends(get_db)
+):
+    """Handle webhooks sent to the old, public URL"""
+    if not LEGACY_WEBHOOK_ENABLED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    logger.warning("Printful webhook received on the old URL")
+    return await process_printful_webhook(request, db)
+
+async def process_printful_webhook(
+    request: Request,
+    db: AsyncSession
+):
     """
-    Handle Printful webhook events (v1 format) - Obfuscated endpoint for security
+    Handle Printful webhook events (v1 format)
     
-    This endpoint is hidden from OpenAPI documentation and uses an obfuscated URL
-    for security through obscurity. All requests are logged with comprehensive
-    IP address information for security analysis.
+    Callers must have checked that the request comes from Printful. All requests are
+    logged with comprehensive IP address information for security analysis.
     
     v1 payload structure:
     {

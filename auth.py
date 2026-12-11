@@ -15,9 +15,9 @@ from fastapi_users.authentication.transport.cookie import CookieTransport
 from fastapi_users.authentication.strategy.db import DatabaseStrategy
 from fastapi_users.db import SQLAlchemyUserDatabase
 from fastapi_users_db_sqlalchemy.access_token import SQLAlchemyAccessTokenDatabase
+from fastapi_users.exceptions import FastAPIUsersException, InvalidPasswordException
 from fastapi_users.manager import IntegerIDMixin
 from fastapi_users.password import PasswordHelper
-from passlib.context import CryptContext
 from sqlalchemy.exc import IntegrityError
 
 from db import User, get_user_db, get_access_token_db, AccessToken
@@ -27,12 +27,17 @@ from services.mailtrap_client import get_mailtrap_client
 # Set up logging
 logger = logging.getLogger(__name__)
 
-# Password hashing context that supports both Argon2 and bcrypt
-password_context = CryptContext(schemes=["argon2", "bcrypt"], deprecated="auto")
-password_helper = PasswordHelper(password_context)
+# Hashes with Argon2; also verifies existing bcrypt hashes and upgrades them on login
+password_helper = PasswordHelper()
 
 # JWT Settings
-SECRET = os.getenv("JWT_SECRET", "SECRET-CHANGE-THIS-IN-PRODUCTION")
+SECRET = os.getenv("JWT_SECRET", "")
+# Anyone who knows the secret can log in as any user, so never run without a private one
+if SECRET in ("", "SECRET-CHANGE-THIS-IN-PRODUCTION", "your-secret-jwt-key-change-this-in-production"):
+    raise RuntimeError(
+        "JWT_SECRET must be set to a private value. Generate one with: "
+        'python -c "import secrets; print(secrets.token_urlsafe(32))"'
+    )
 COOKIE_NAME = "begard_auth"
 COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN", "localhost")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
@@ -73,6 +78,15 @@ cookie_auth_backend = AuthenticationBackend(
     get_strategy=get_database_strategy,
 )
 
+MIN_PASSWORD_LENGTH = 8
+MAX_PASSWORD_LENGTH = 128
+
+def check_password_length(password: str) -> None:
+    if not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
+        raise InvalidPasswordException(
+            reason=f"Password must be {MIN_PASSWORD_LENGTH} to {MAX_PASSWORD_LENGTH} characters"
+        )
+
 class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
     reset_password_token_secret = SECRET
     verification_token_secret = SECRET
@@ -83,6 +97,9 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
         self.db_session = user_db.session
         # Use our custom password helper that supports Argon2
         self.password_helper = password_helper
+
+    async def validate_password(self, password: str, user) -> None:
+        check_password_length(password)
 
     async def on_after_register(self, user: User, request: Optional[Request] = None):
         logger.info(f"User {user.id} has registered. Requesting verification.")
@@ -292,6 +309,9 @@ class UserManager(IntegerIDMixin, BaseUserManager[User, int]):
                 
                 # Re-raise the original exception for other integrity errors
                 raise
+        except FastAPIUsersException:
+            # Expected outcomes (email taken, invalid password) that the router handles
+            raise
         except Exception as e:
             # Log any other unexpected errors during user creation
             try:
@@ -326,3 +346,6 @@ current_verified_user = fastapi_users.current_user(active=True, verified=True)
 
 def get_password_hash(password: str) -> str:
     return password_helper.hash(password)
+
+def verify_password(password: str, hashed_password: str) -> bool:
+    return password_helper.verify_and_update(password, hashed_password)[0]

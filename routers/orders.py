@@ -139,6 +139,38 @@ async def get_product_data_for_order(product_id: int, variant_id: str, store, db
     
     return product_data
 
+async def _get_replaceable_payment_intent(order: Order, db: AsyncSession) -> Optional[str]:
+    """
+    Return the ID of the payment intent to cancel when changing an order, if any.
+    Refuses the change if the customer has already paid, or is paying, the current total.
+    """
+    if not order.stripe_payment_intent_id:
+        return None
+    try:
+        payment_intent = await stripe_client.get_payment_intent_async(order.stripe_payment_intent_id, db=db)
+    except Exception:
+        # Already logged by stripe_client
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not check the payment for this order. Please try again."
+        )
+    if payment_intent["status"] in ("processing", "requires_capture", "succeeded"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot modify order because its payment is already being processed"
+        )
+    if payment_intent["status"] == "canceled":
+        return None
+    return order.stripe_payment_intent_id
+
+async def _cancel_replaced_payment_intent(payment_intent_id: str, order_id: int, db: AsyncSession) -> None:
+    try:
+        await stripe_client.cancel_payment_intent_async(payment_intent_id, db=db, related_order_id=order_id)
+    except Exception:
+        # Already logged by stripe_client. If the customer pays it anyway, the webhook
+        # sees that it isn't the order's current intent and puts the order on hold.
+        pass
+
 def _order_to_order_read(order: Order) -> OrderRead:
     """Convert Order model to OrderRead schema with tax_jurisdiction populated"""
     order_dict = OrderRead.from_orm(order).model_dump()
@@ -234,7 +266,7 @@ async def get_shipping_rates(
         else:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to calculate shipping rates: {str(e)}"
+                detail="Failed to calculate shipping rates"
             )
     
     # Transform to shipping options response model
@@ -324,10 +356,21 @@ async def create_order(
             # Add to total amount
             total_amount += variant_price * item.quantity
             
+        except HTTPException:
+            raise
         except Exception as e:
+            await log_error(
+                db=db,
+                module="orders",
+                function="create_order",
+                message=f"Error verifying product {item.product_id}: {str(e)}",
+                level="ERROR",
+                exception=e,
+                related_user_id=user.id
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Error verifying product: {str(e)}"
+                detail="Error verifying product"
             )
     
     # Fetch address from DB
@@ -467,7 +510,7 @@ async def create_order(
         else:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to calculate shipping rates: {str(e)}"
+                detail="Failed to calculate shipping rates"
             )
     
     # Find the selected shipping method
@@ -636,7 +679,7 @@ async def create_order(
                 )
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail=f"Failed to create Stripe customer: {str(e)}"
+                    detail="Failed to create Stripe customer"
                 )
         
         # Prepare metadata for the payment intent
@@ -748,7 +791,7 @@ async def create_order(
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create order: {str(e)}"
+            detail="Failed to create order"
         )
 
 @router.get("/", response_model=List[OrderRead])
@@ -883,6 +926,10 @@ async def update_order(
     original_total = order.total_amount
     original_tax_amount = order.tax_amount
     original_shipping_cost = order.shipping_cost
+    original_payment_intent_id = order.stripe_payment_intent_id
+    original_payment_status = order.payment_status
+    # Payment intent that this change replaces, if any
+    replaced_payment_intent_id = None
     
     # Check if any changes might affect the order total
     total_affecting_changes = (
@@ -892,13 +939,15 @@ async def update_order(
     
     # If any changes affect the order total, nullify the payment intent reference
     if total_affecting_changes:
-        # Only reset payment references if not using force_update
-        if not order_update.force_update:
-            order.stripe_payment_intent_id = None
-            order.stripe_payment_intent_created_at = None
-            order.stripe_payment_intent_client_secret = None
-            order.payment_status = "unpaid"
-            recalculate_totals = True
+        # Always recalculate here: force_update only applies to the admin endpoint.
+        # Honoring it would let customers change address without paying the new
+        # shipping and tax.
+        replaced_payment_intent_id = await _get_replaceable_payment_intent(order, db)
+        order.stripe_payment_intent_id = None
+        order.stripe_payment_intent_created_at = None
+        order.stripe_payment_intent_client_secret = None
+        order.payment_status = "unpaid"
+        recalculate_totals = True
     
     # Users can only update shipping address and shipping method, not status
     if order_update.shipping_address_id is not None:
@@ -1005,7 +1054,7 @@ async def update_order(
             else:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail=f"Failed to calculate shipping rates: {str(e)}"
+                    detail="Failed to calculate shipping rates"
                 )
         
         # Find the selected shipping method
@@ -1200,6 +1249,8 @@ async def update_order(
                 order.total_amount = original_total
                 order.tax_amount = original_tax_amount
                 order.shipping_cost = original_shipping_cost
+                order.stripe_payment_intent_id = original_payment_intent_id
+                order.payment_status = original_payment_status
                 await db.commit()
                 await db.refresh(order)
                 
@@ -1217,6 +1268,8 @@ async def update_order(
             order.total_amount = original_total
             order.tax_amount = original_tax_amount
             order.shipping_cost = original_shipping_cost
+            order.stripe_payment_intent_id = original_payment_intent_id
+            order.payment_status = original_payment_status
             await db.commit()
             await db.refresh(order)
             
@@ -1233,8 +1286,12 @@ async def update_order(
             
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to update order in Printful: {str(e)}"
+                detail="Failed to update order in Printful"
             )
+    
+    # The change went through, so the old payment intent must no longer be payable
+    if replaced_payment_intent_id:
+        await _cancel_replaced_payment_intent(replaced_payment_intent_id, order.id, db)
     
     # Create a new payment intent for the updated order
     # Only create a new payment intent if there isn't one already
@@ -1465,6 +1522,10 @@ async def admin_update_order(
     original_total = order.total_amount
     original_tax_amount = order.tax_amount
     original_shipping_cost = order.shipping_cost
+    original_payment_intent_id = order.stripe_payment_intent_id
+    original_payment_status = order.payment_status
+    # Payment intent that this change replaces, if any
+    replaced_payment_intent_id = None
     
     # Check if any changes might affect the order total
     total_affecting_changes = (
@@ -1476,6 +1537,7 @@ async def admin_update_order(
     if total_affecting_changes:
         # Only reset payment references if not using force_update
         if not order_update.force_update:
+            replaced_payment_intent_id = await _get_replaceable_payment_intent(order, db)
             order.stripe_payment_intent_id = None
             order.stripe_payment_intent_created_at = None
             order.stripe_payment_intent_client_secret = None
@@ -1587,7 +1649,7 @@ async def admin_update_order(
             else:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail=f"Failed to calculate shipping rates: {str(e)}"
+                    detail="Failed to calculate shipping rates"
                 )
         
         # Find the selected shipping method
@@ -1789,6 +1851,8 @@ async def admin_update_order(
                 order.total_amount = original_total
                 order.tax_amount = original_tax_amount
                 order.shipping_cost = original_shipping_cost
+                order.stripe_payment_intent_id = original_payment_intent_id
+                order.payment_status = original_payment_status
                 await db.commit()
                 await db.refresh(order)
                 
@@ -1807,6 +1871,8 @@ async def admin_update_order(
             order.total_amount = original_total
             order.tax_amount = original_tax_amount
             order.shipping_cost = original_shipping_cost
+            order.stripe_payment_intent_id = original_payment_intent_id
+            order.payment_status = original_payment_status
             await db.commit()
             await db.refresh(order)
             
@@ -1823,8 +1889,12 @@ async def admin_update_order(
             
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to update order in Printful: {str(e)}"
+                detail="Failed to update order in Printful"
             )
+    
+    # The change went through, so the old payment intent must no longer be payable
+    if replaced_payment_intent_id:
+        await _cancel_replaced_payment_intent(replaced_payment_intent_id, order.id, db)
     
     # Create a new payment intent for the updated order
     # Only create a new payment intent if there isn't one already and we're not forcing an update
@@ -2132,7 +2202,7 @@ async def cancel_order(
         
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to cancel order in Printful: {error_message}"
+            detail="Failed to cancel order in Printful"
         )
 
 @router.post("/admin/{order_id}/cancel", response_model=OrderRead)
@@ -2282,7 +2352,7 @@ async def admin_cancel_order(
         
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to cancel order in Printful: {error_message}"
+            detail="Failed to cancel order in Printful"
         )
 
 @router.get("/admin/{order_id}/status-history", response_model=List[OrderStatusHistoryRead])

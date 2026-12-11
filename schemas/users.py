@@ -40,6 +40,7 @@ class UserCreate(schemas.BaseUserCreate):
 
 class UserUpdate(schemas.BaseUserUpdate):
     password: Optional[str] = None
+    current_password: Optional[str] = None  # Required when users change their own password
     email: Optional[EmailStr] = None
     full_name: Optional[str] = None
     shipping_address: Optional[str] = None

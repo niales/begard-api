@@ -12,9 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from fastapi.testclient import TestClient
 
+import os
+
+# The app refuses to start without these. Must be set before importing it.
+os.environ.setdefault("JWT_SECRET", "test-only-jwt-secret-that-is-long-enough")
+
 from main import app
 from db import Base, get_db
-import os
+from utils.rate_limit import limiter
 
 # Test database URL - use a separate test database
 TEST_DATABASE_URL = os.getenv(
@@ -23,6 +28,11 @@ TEST_DATABASE_URL = os.getenv(
 )
 
 # Engine/session are created per-test to bind to the test's event loop
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    limiter.reset()
 
 
 @pytest_asyncio.fixture(scope="function")

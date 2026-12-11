@@ -2,7 +2,7 @@
 
 A modern, production-ready e-commerce API built with FastAPI, featuring print-on-demand integration with Printful, payment processing via Stripe, and comprehensive order management.
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.14+](https://img.shields.io/badge/python-3.14+-blue.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.104+-green.svg)](https://fastapi.tiangolo.com/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
@@ -65,7 +65,7 @@ Begard API is a comprehensive backend solution for e-commerce applications with 
 
 ### Core Framework
 - **FastAPI** - Modern, high-performance web framework
-- **Python 3.11+** - Latest Python features and performance improvements
+- **Python 3.14+** - Latest Python features and performance improvements
 - **Uvicorn** - Lightning-fast ASGI server
 
 ### Database & ORM
@@ -76,7 +76,7 @@ Begard API is a comprehensive backend solution for e-commerce applications with 
 ### Authentication & Security
 - **FastAPI-Users** - Complete authentication system
 - **JWT** - Stateless token authentication
-- **Passlib** - Secure password hashing with bcrypt
+- **pwdlib** - Secure password hashing with Argon2 (and bcrypt for existing hashes)
 - **hCaptcha** - Bot protection
 
 ### External Integrations
@@ -162,7 +162,7 @@ begard-api/
 
 ### Prerequisites
 
-- **Python 3.11 or higher**
+- **Python 3.14 or higher**
 - **MySQL 8.0+** (or compatible database)
 - **pip** (Python package manager)
 - **Git**

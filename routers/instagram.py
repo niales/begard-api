@@ -12,13 +12,29 @@ from pydantic import BaseModel
 from datetime import datetime
 import logging
 import base64
-from urllib.parse import quote
+from urllib.parse import urlsplit
 from PIL import Image
 import io
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+def is_instagram_image_url(url: str) -> bool:
+    """Whether the URL is on Instagram's image CDN, judged by its actual host."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    return (
+        parts.scheme == "https"
+        and port in (None, 443)
+        and "@" not in parts.netloc
+        and host.startswith("scontent")
+        and host.endswith(".cdninstagram.com")
+    )
 
 # Admin endpoints that require superuser authentication
 class InstagramTokenRequest(BaseModel):
@@ -67,10 +83,11 @@ async def get_feed(db: AsyncSession = Depends(get_db)):
                 media_item.thumbnail_url = f"/instagram/proxy/image/{encoded_thumbnail_url}"
         
         return feed
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to fetch Instagram feed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch Instagram feed: {str(e)}"
+            detail="Failed to fetch Instagram feed"
         )
 
 @router.get("/proxy/image/{encoded_url}")
@@ -91,7 +108,7 @@ async def proxy_instagram_image(
             )
         
         # Validate that this is an Instagram URL to prevent abuse
-        if not (original_url.startswith("https://scontent") and "cdninstagram.com" in original_url):
+        if not is_instagram_image_url(original_url):
             logger.warning(f"Attempted to proxy non-Instagram URL: {original_url}")
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

@@ -27,7 +27,7 @@ This project adheres to a code of conduct that all contributors are expected to 
 
 ### Prerequisites
 
-- Python 3.11 or higher
+- Python 3.14 or higher
 - MySQL 8.0+
 - Git
 - Familiarity with FastAPI and async Python

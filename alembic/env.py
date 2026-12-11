@@ -1,9 +1,16 @@
+import os
 from logging.config import fileConfig
+
+from dotenv import load_dotenv
 
 from sqlalchemy import engine_from_config
 from sqlalchemy import pool
 
 from alembic import context
+
+# Must run before importing db, which needs DATABASE_URL.
+# Variables already set in the environment (e.g. in CI) take precedence.
+load_dotenv()
 
 from db import Base
 from db import PrintfulStore, EnrichedProduct
@@ -11,6 +18,15 @@ from db import PrintfulStore, EnrichedProduct
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
+
+# Migrate the database the app uses. Alembic needs a sync driver.
+database_url = os.environ["DATABASE_URL"]
+for prefix in ("mysql://", "mysql+asyncmy://"):
+    if database_url.startswith(prefix):
+        database_url = "mysql+mysqlconnector://" + database_url[len(prefix):]
+        break
+# '%' is special in ini files, so escape it
+config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

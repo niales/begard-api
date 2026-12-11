@@ -4,6 +4,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
 import json
+import logging
 import stripe
 from datetime import datetime
 import os
@@ -21,6 +22,7 @@ from services.email import send_order_confirmation_email
 PAYMENT_TOLERANCE_CENTS = 5  # Allow payments to be off by up to 5 cents
 
 router = APIRouter(prefix="/payments", tags=["payments"])
+logger = logging.getLogger(__name__)
 
 @router.post("/webhook", status_code=status.HTTP_200_OK)
 async def handle_stripe_webhook(
@@ -44,14 +46,21 @@ async def handle_stripe_webhook(
     payload = await request.body()
     payload_str = payload.decode('utf-8')
     
+    # Verify the signature first, and store nothing from senders we can't verify
     try:
-        # Verify the webhook signature
         event = stripe_client.construct_event_from_webhook(
             payload=payload_str,
             sig_header=stripe_signature,
             webhook_secret=webhook_secret
         )
-        
+    except ValueError as e:
+        logger.warning(f"Rejected Stripe webhook: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid webhook signature"
+        )
+
+    try:
         # Extract order ID if available in metadata
         related_order_id = None
         if 'data' in event and 'object' in event['data'] and 'metadata' in event['data']['object']:
@@ -142,7 +151,7 @@ async def handle_stripe_webhook(
         # Re-raise to return appropriate HTTP status
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Webhook error: {str(e)}"
+            detail="Webhook error"
         )
 
 async def handle_fulfillment_after_payment(order, session_or_charge_id, payment_intent_id, db: AsyncSession):
@@ -918,6 +927,12 @@ async def handle_payment_canceled(payment_intent, db: AsyncSession):
     order = result.scalars().first()
     
     if not order:
+        return
+    
+    # Changing an order replaces its payment intent and cancels the old one. That must
+    # not cancel the order itself, so only act on the order's current payment intent.
+    if payment_intent_id != order.stripe_payment_intent_id:
+        logger.info(f"Ignoring cancellation of replaced payment intent {payment_intent_id} for order {order.id}")
         return
     
     previous_payment_status = order.payment_status
