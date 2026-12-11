@@ -2,7 +2,7 @@
 
 This directory contains comprehensive documentation for the Begard API project.
 
-## 📚 Documentation Index
+## 📚 Documentation Index 
 
 ### Getting Started
 
