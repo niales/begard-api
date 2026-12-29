@@ -179,7 +179,7 @@ def _order_to_order_read(order: Order) -> OrderRead:
     return OrderRead(**order_dict)
 
 # New endpoint for shipping rates
-@router.post("/shipping-rates", response_model=List[ShippingOption])
+# @router.post("/shipping-rates", response_model=List[ShippingOption])
 async def get_shipping_rates(
     shipping_request: ShippingRateRequest,
     user: User = Depends(current_verified_user),
@@ -280,7 +280,7 @@ async def get_shipping_rates(
         ) for rate in shipping_rates
     ]
 
-@router.post("/", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
+# @router.post("/", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
 async def create_order(
     order: OrderCreate,
     user: User = Depends(current_verified_user),
@@ -873,7 +873,7 @@ async def get_order_status_history(
     
     return [OrderStatusHistoryRead.from_orm(history) for history in status_history]
 
-@router.put("/{order_id}", response_model=OrderRead)
+# @router.put("/{order_id}", response_model=OrderRead)
 async def update_order(
     order_id: int,
     order_update: OrderUpdate,
@@ -1469,7 +1469,7 @@ async def admin_get_order(
     
     return _order_to_order_read(order)
 
-@router.put("/admin/{order_id}", response_model=OrderRead)
+# @router.put("/admin/{order_id}", response_model=OrderRead)
 async def admin_update_order(
     order_id: int,
     order_update: OrderUpdate,
@@ -2047,7 +2047,7 @@ async def delete_order(
     
     return None
 
-@router.post("/{order_id}/cancel", response_model=OrderRead)
+# @router.post("/{order_id}/cancel", response_model=OrderRead)
 async def cancel_order(
     order_id: int,
     user: User = Depends(current_verified_user),

@@ -187,41 +187,16 @@ class TestQuantities:
             OrderCreate(items=[], shipping_address_id=1, shipping_method_id="STANDARD")
 
 
-class TestForceUpdate:
+class TestPurchasingDisabled:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("force", [False, True])
-    async def test_customer_always_pays_new_shipping(
-            self, async_client, db_session, test_user, auth_headers, force):
-        user = await db_session.get(User, test_user["id"])
-        user.stripe_customer_id = "cus_test"
-        address = Address(user_id=user.id, name="A", line1="1 St", city="Austin", state="TX",
-                          postal_code="78701", country="US")
-        db_session.add(address)
-        await db_session.flush()
-        order = Order(user_id=user.id, status="draft", payment_status="pending", fulfillment_status="draft",
-                      total_amount=2500, shipping_cost=500, tax_amount=0, shipping_method_id="STANDARD",
-                      shipping_address_id=address.id, stripe_payment_intent_id="pi_old")
-        order.items = [OrderItem(product_id="1", variant_id="2", quantity=1, unit_price=2000, product_data={})]
-        db_session.add(order)
-        await db_session.commit()
-        order_id, address_id = order.id, address.id
-
-        rates = AsyncMock(return_value=[{"id": "STANDARD", "name": "Standard", "rate": "30.00"}])
-        intent = AsyncMock(return_value={"id": "pi_new", "client_secret": "secret"})
-        with patch("routers.orders.printful_client.get_printful_store_async", AsyncMock()), \
-                patch("routers.orders.printful_client.fetch_shipping_rates_async", rates), \
-                patch("routers.orders.stripe_client.get_payment_intent_async",
-                      AsyncMock(return_value={"status": "requires_payment_method"})), \
-                patch("routers.orders.stripe_client.cancel_payment_intent_async", AsyncMock()), \
-                patch("routers.orders.stripe_client.create_payment_intent_async", intent):
+    async def test_customer_order_update_is_disabled(self, async_client):
+        with patch("routers.orders.stripe_client.create_payment_intent_async") as intent:
             response = await async_client.put(
-                f"/orders/{order_id}", headers=auth_headers,
-                json={"shipping_address_id": address_id, "shipping_method_id": "STANDARD", "force_update": force})
+                "/orders/1",
+                json={"shipping_address_id": 1, "shipping_method_id": "STANDARD"})
 
-        assert response.status_code == 200, response.text
-        assert response.json()["total_amount"] == 5000
-        assert response.json()["stripe_payment_intent_id"] == "pi_new"
-        assert intent.await_args.kwargs["amount"] == 5000
+        assert response.status_code == 405
+        intent.assert_not_called()
 
 
 class TestRequestHandling:
@@ -252,16 +227,16 @@ class TestRequestHandling:
         with patch("routers.payments.stripe_client.STRIPE_WEBHOOK_SECRET", "whsec_real"):
             forged = await async_client.post("/payments/webhook", **self._stripe_request("whsec_wrong"))
             unsigned = await async_client.post("/payments/webhook", content="{}")
-        assert forged.status_code == unsigned.status_code == 400
+        assert forged.status_code == unsigned.status_code == 404
         for table in (WebhookLog, ErrorLog):
             assert await db_session.scalar(select(func.count()).select_from(table)) == 0
 
     @pytest.mark.asyncio
-    async def test_real_stripe_webhook_accepted(self, async_client, db_session):
+    async def test_stripe_webhook_is_disabled(self, async_client, db_session):
         with patch("routers.payments.stripe_client.STRIPE_WEBHOOK_SECRET", "whsec_real"):
             response = await async_client.post("/payments/webhook", **self._stripe_request("whsec_real"))
-        assert response.status_code == 200
-        assert await db_session.scalar(select(func.count()).select_from(WebhookLog)) == 1
+        assert response.status_code == 404
+        assert await db_session.scalar(select(func.count()).select_from(WebhookLog)) == 0
 
     @pytest.mark.asyncio
     async def test_errors_do_not_leak_details(self, async_client):

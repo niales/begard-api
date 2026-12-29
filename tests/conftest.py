@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 from typing import AsyncGenerator, Generator
 from httpx import AsyncClient, ASGITransport
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from fastapi.testclient import TestClient
 
@@ -27,44 +27,40 @@ TEST_DATABASE_URL = os.getenv(
     "mysql+asyncmy://user:password@localhost:3306/begard_api_test"
 )
 
-# Engine/session are created per-test to bind to the test's event loop
-
-
 @pytest.fixture(autouse=True)
 def reset_rate_limits():
     limiter.reset()
 
 
-@pytest_asyncio.fixture(scope="function")
-async def db_session() -> AsyncGenerator[AsyncSession, None]:
-    """
-    Create a fresh database session for each test.
-    
-    This fixture:
-    - Creates all tables before the test
-    - Provides a database session
-    - Rolls back changes after the test
-    - Drops all tables after the test
-    """
-    # Create engine bound to this test's loop
+@pytest_asyncio.fixture(scope="session")
+async def db_engine() -> AsyncGenerator[AsyncEngine, None]:
     engine = create_async_engine(TEST_DATABASE_URL, echo=False)
-    SessionLocal = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
-    # Create tables
     async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
 
-    # Provide session to test
+    try:
+        yield engine
+    finally:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+        await engine.dispose()
+
+
+@pytest_asyncio.fixture(scope="function")
+async def db_session(db_engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
+    """Provide an isolated session without rebuilding the schema for each test."""
+    SessionLocal = sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
+
     async with SessionLocal() as session:
         try:
             yield session
         finally:
             await session.rollback()
 
-    # Drop tables and dispose engine
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    await engine.dispose()
+    async with db_engine.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            await conn.execute(table.delete())
 
 
 @pytest_asyncio.fixture

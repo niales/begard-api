@@ -24,7 +24,7 @@ PAYMENT_TOLERANCE_CENTS = 5  # Allow payments to be off by up to 5 cents
 router = APIRouter(prefix="/payments", tags=["payments"])
 logger = logging.getLogger(__name__)
 
-@router.post("/webhook", status_code=status.HTTP_200_OK)
+# @router.post("/webhook", status_code=status.HTTP_200_OK)
 async def handle_stripe_webhook(
     request: Request,
     stripe_signature: str = Header(None),
